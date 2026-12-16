@@ -244,11 +244,16 @@ const isMain =
 
 if (isMain) {
   const port = Number(process.env.PORT ?? 3001);
+  // HOST is set to 0.0.0.0 in the container image so the platform can reach it.
+  // Unset, Node listens on all interfaces as before.
+  const host = process.env.HOST;
   const { httpServer } = createWordFactoryServer();
-  httpServer.listen(port, () => {
+  const onListening = () => {
     const dict = getDictionary();
     console.log(
-      `[Arcane Word Factory] Server listening on http://localhost:${port} (${dict.wordSet.size.toLocaleString()} verified English words loaded)`
+      `[Arcane Word Factory] Server listening on ${host ?? "localhost"}:${port} (${dict.wordSet.size.toLocaleString()} verified English words loaded)`
     );
-  });
+  };
+  if (host) httpServer.listen(port, host, onListening);
+  else httpServer.listen(port, onListening);
 }

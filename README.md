@@ -38,6 +38,20 @@ npm run start
 npm run test     # shared + server unit tests
 ```
 
+## Deploy (Cloudflare)
+
+Live at https://wordfactory.nicart.space once deployed.
+
+The game keeps its rooms in server memory and talks over Socket.IO, so it runs as a Node server in a [Cloudflare Container](https://developers.cloudflare.com/containers/) rather than as a plain Worker.
+
+- `client/dist` is served from Cloudflare's edge as static assets.
+- `/socket.io/*` and `/api/*` go to `worker/index.js`, which forwards them (WebSocket upgrades included) to one container built from the `Dockerfile`. A single fixed instance keeps every player in the same rooms.
+- `wrangler.jsonc` holds the config. The Worker name `wordfactory` must match the one in the dashboard.
+
+Workers Builds settings: build command `npm run build`, deploy command `npx wrangler deploy`, root directory `/`.
+
+Containers need the Workers Paid plan. Rooms are in memory, so they reset when the container restarts or has been idle for 10 minutes with no connections.
+
 ## Project layout
 
 | Folder | What it holds |
@@ -45,6 +59,7 @@ npm run test     # shared + server unit tests
 | `shared/` | Card catalog, dice, scoring and pathfinding used by both sides |
 | `server/` | Express + Socket.IO game engine, card effect engine, bots |
 | `client/` | React 19, Vite, Tailwind, three.js (react-three-fiber), framer-motion |
+| `worker/` | Cloudflare Worker that proxies realtime traffic to the container |
 | `scripts/` | Asset generators for art, textures, cursors and audio |
 
 ## Art and audio

@@ -1,0 +1,36 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // Must match the Worker name in the Cloudflare dashboard exactly.
+  "name": "wordfactory",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-16",
+  "observability": { "enabled": true },
+
+  // The built client is served from Cloudflare's edge. Only the realtime and
+  // API paths wake the Worker, and through it the game server container.
+  "assets": {
+    "directory": "./client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/socket.io/*", "/api/*"]
+  },
+
+  // The Node game server (Express + Socket.IO, rooms kept in memory).
+  "containers": [
+    {
+      "class_name": "GameServer",
+      "scheduling_policy": "durable_object",
+      "images": { "base": { "dockerfile": "./Dockerfile" } }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "GAME_SERVER", "class_name": "GameServer" }]
+  },
+  "exports": {
+    "GameServer": { "type": "durable-object", "storage": "sqlite" }
+  },
+
+  // Needs the nicart.space zone on this Cloudflare account. If it is not there,
+  // delete this block and add the domain by hand under Settings > Domains & Routes.
+  "routes": [{ "pattern": "wordfactory.nicart.space", "custom_domain": true }]
+}

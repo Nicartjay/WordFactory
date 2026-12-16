@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+dist
+**/dist
+.wrangler
+.git
+.env
+.env.*
+docs
+scripts
+client/src
+client/public
+*.log
+.DS_Store
