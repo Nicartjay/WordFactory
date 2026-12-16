@@ -1,0 +1,71 @@
+/* ------------------------------------------------------------------
+   Game mouse cursors: brass arrow, wizard-glove hands and a brass seal.
+   Painted with Nano Banana 3 (scripts/generate-gemini-cursors.mjs), shipped as
+   32px images with a 64px @2x twin in client/public/cursors.
+
+   Each rule gives a plain `url()` line first and the `image-set()` line after it:
+   a browser that cannot parse image-set() in `cursor` drops that line and keeps
+   the plain one. Hotspots are in CSS px of the 32px image:
+     arrow 5 1, hand-point 13 1, hand-open / hand-fist / forbidden / text 16 16.
+
+   Selectors start with `:root` (and the later groups with `:root body`) so they beat
+   Tailwind's `.cursor-*` utilities and the preflight `button` rule whatever the CSS order.
+   Text fields use the brass I-beam (text.png).
+   ------------------------------------------------------------------ */
+
+/* default pointer */
+html,
+body {
+  cursor: url(/cursors/arrow.png) 5 1, auto;
+  cursor: image-set(url(/cursors/arrow.png) 1x, url(/cursors/arrow@2x.png) 2x) 5 1, auto;
+}
+:root .cursor-default {
+  cursor: url(/cursors/arrow.png) 5 1, auto;
+  cursor: image-set(url(/cursors/arrow.png) 1x, url(/cursors/arrow@2x.png) 2x) 5 1, auto;
+}
+
+/* anything you can press or follow */
+:root a[href],
+:root button:not(:disabled),
+:root [role="button"]:not([aria-disabled="true"]),
+:root summary,
+:root label[for],
+:root select:not(:disabled),
+:root input[type="checkbox"]:not(:disabled),
+:root input[type="radio"]:not(:disabled),
+:root input[type="range"]:not(:disabled),
+:root input[type="file"]:not(:disabled),
+:root .cursor-pointer {
+  cursor: url(/cursors/hand-point.png) 13 1, pointer;
+  cursor: image-set(url(/cursors/hand-point.png) 1x, url(/cursors/hand-point@2x.png) 2x) 13 1, pointer;
+}
+
+/* text fields get the brass I-beam, even when a button-like wrapper is around them */
+:root input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"], [type="submit"]),
+:root textarea,
+:root [contenteditable="true"],
+:root .cursor-text {
+  cursor: url(/cursors/text.png) 16 16, text;
+  cursor: image-set(url(/cursors/text.png) 1x, url(/cursors/text@2x.png) 2x) 16 16, text;
+}
+
+/* draggable things: open hand, closed hand while the button is down */
+:root body .cursor-grab {
+  cursor: url(/cursors/hand-open.png) 16 16, grab;
+  cursor: image-set(url(/cursors/hand-open.png) 1x, url(/cursors/hand-open@2x.png) 2x) 16 16, grab;
+}
+:root body .cursor-grab:active,
+:root body .cursor-grabbing {
+  cursor: url(/cursors/hand-fist.png) 16 16, grabbing;
+  cursor: image-set(url(/cursors/hand-fist.png) 1x, url(/cursors/hand-fist@2x.png) 2x) 16 16, grabbing;
+}
+
+/* not available right now */
+:root body button:disabled,
+:root body input:disabled,
+:root body select:disabled,
+:root body [aria-disabled="true"],
+:root body .cursor-not-allowed {
+  cursor: url(/cursors/forbidden.png) 16 16, not-allowed;
+  cursor: image-set(url(/cursors/forbidden.png) 1x, url(/cursors/forbidden@2x.png) 2x) 16 16, not-allowed;
+}

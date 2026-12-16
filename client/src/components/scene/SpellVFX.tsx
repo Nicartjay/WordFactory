@@ -1,0 +1,359 @@
+import { useMemo, useRef } from "react";
+import * as THREE from "three";
+import { useFrame } from "@react-three/fiber";
+import type { VfxBurst } from "../../store/gameStore";
+
+interface SpellVFXProps {
+  wordBurstSeq: number;
+  vfxBursts: VfxBurst[];
+  hasShield: boolean;
+  fogActive: boolean;
+  bloodMoon: boolean;
+  zeroGravity: boolean;
+  finished: boolean;
+}
+
+const PARTICLE_COUNT = 44;
+const CONFETTI_COUNT = 60;
+const ZEROG_MOTE_COUNT = 36;
+const DUMMY = new THREE.Object3D();
+const BOARD_VFX_TYPES = new Set<string>([
+  "LIGHTNING",
+  "METEOR",
+  "EXPLOSION",
+  "GLITCH",
+  "FROST_NOVA",
+  "VORTEX",
+  "GOLD_BEAM",
+  "SUPERNOVA",
+  "INK",
+  "HEAL",
+  "PRISM",
+  "SHIELD",
+  "TRAP_FLIP",
+]);
+
+export function SpellVFX({
+  wordBurstSeq,
+  vfxBursts,
+  hasShield,
+  fogActive,
+  bloodMoon,
+  zeroGravity,
+  finished,
+}: SpellVFXProps) {
+  // 1. Word-forged & spell explosion particle burst (1 InstancedMesh draw call!)
+  const burstMeshRef = useRef<THREE.InstancedMesh>(null!);
+  const ringRef = useRef<THREE.Mesh>(null!);
+  const ringMatRef = useRef<THREE.MeshBasicMaterial>(null!);
+  const shieldRef = useRef<THREE.Mesh>(null!);
+  const fogGroupRef = useRef<THREE.Group>(null!);
+  const confettiRef = useRef<THREE.InstancedMesh>(null!);
+  const zeroGMotesRef = useRef<THREE.InstancedMesh>(null!);
+
+  const burstState = useRef({
+    lastWordSeq: wordBurstSeq,
+    lastVfxId: "",
+    age: 99,
+    color: new THREE.Color("#F59E0B"),
+    velocities: Array.from({ length: PARTICLE_COUNT }, () => new THREE.Vector3()),
+    starts: Array.from({ length: PARTICLE_COUNT }, () => new THREE.Vector3()),
+  });
+
+  const confettiSeeds = useMemo(
+    () =>
+      Array.from({ length: CONFETTI_COUNT }, () => ({
+        x: (Math.random() - 0.5) * 7.2,
+        y: 2 + Math.random() * 5.5,
+        z: (Math.random() - 0.5) * 7.2,
+        speed: 1.1 + Math.random() * 1.4,
+        rotSpeed: 2 + Math.random() * 4,
+        color: new THREE.Color().setHSL(Math.random(), 0.85, 0.58),
+      })),
+    []
+  );
+
+  const zeroGSeeds = useMemo(
+    () =>
+      Array.from({ length: ZEROG_MOTE_COUNT }, (_, i) => ({
+        x: ((i % 6) - 2.5) * 1.05 + (Math.random() - 0.5) * 0.65,
+        z: (Math.floor(i / 6) - 2.5) * 1.05 + (Math.random() - 0.5) * 0.65,
+        phase: Math.random() * 6.28,
+        speed: 0.48 + Math.random() * 0.52,
+        scale: 0.045 + Math.random() * 0.045,
+        color: new THREE.Color(i % 2 === 0 ? "#818cf8" : "#38bdf8"),
+      })),
+    []
+  );
+
+  // Trigger burst on valid word or incoming spell VFX
+  const latestVfx = vfxBursts[vfxBursts.length - 1];
+  if (wordBurstSeq !== burstState.current.lastWordSeq) {
+    burstState.current.lastWordSeq = wordBurstSeq;
+    triggerBurst(burstState.current, "#10B981");
+  }
+  if (latestVfx && latestVfx.id !== burstState.current.lastVfxId) {
+    burstState.current.lastVfxId = latestVfx.id;
+    // These spells ship their own 3D geometry (BoardSpellVFX): skip the generic confetti burst
+    if (BOARD_VFX_TYPES.has(latestVfx.vfxType)) {
+      // no-op: handled by BoardSpellVFX
+    } else {
+    const vfxColorMap: Record<string, string> = {
+      GOLD_BEAM: "#F59E0B",
+      FROST_NOVA: "#38BDF8",
+      METEOR: "#F97316",
+      LIGHTNING: "#FDE047",
+      GLITCH: "#22F0FF",
+      EXPLOSION: "#FB923C",
+      FOG: "#94A3B8",
+      INK: "#4C1D95",
+      QUAKE: "#EF4444",
+      VORTEX: "#A855F7",
+      SHIELD: "#22D3EE",
+      TRAP_FLIP: "#E879F9",
+      PRISM: "#EC4899",
+      BLOOD_MOON: "#DC2626",
+      ZERO_G: "#818CF8",
+      HEAL: "#34D399",
+      SUPERNOVA: "#FBBF24",
+    };
+    triggerBurst(
+      burstState.current,
+      vfxColorMap[latestVfx.vfxType] ?? "#F59E0B"
+    );
+    }
+  }
+
+  useFrame((state, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    const t = state.clock.elapsedTime;
+    const bs = burstState.current;
+
+    // Animate particle burst & shockwave ring
+    if (bs.age < 1.25 && burstMeshRef.current) {
+      bs.age += dt;
+      const p = Math.min(1, bs.age / 1.15);
+      const inv = 1 - p;
+
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const s = bs.starts[i];
+        const v = bs.velocities[i];
+        DUMMY.position.set(
+          s.x + v.x * bs.age,
+          Math.max(0.88, s.y + v.y * bs.age - 5.5 * bs.age * bs.age),
+          s.z + v.z * bs.age
+        );
+        DUMMY.rotation.set(bs.age * 6 + i, bs.age * 4, i);
+        DUMMY.scale.setScalar(Math.max(0.001, inv * 0.2));
+        DUMMY.updateMatrix();
+        burstMeshRef.current.setMatrixAt(i, DUMMY.matrix);
+      }
+      burstMeshRef.current.instanceMatrix.needsUpdate = true;
+      (burstMeshRef.current.material as THREE.MeshBasicMaterial).color.copy(bs.color);
+      burstMeshRef.current.visible = true;
+
+      if (ringRef.current && ringMatRef.current) {
+        ringRef.current.visible = true;
+        const rScale = 0.6 + p * 4.4;
+        ringRef.current.scale.setScalar(rScale);
+        ringMatRef.current.color.copy(bs.color);
+        ringMatRef.current.opacity = inv * 0.78;
+      }
+    } else {
+      if (burstMeshRef.current) burstMeshRef.current.visible = false;
+      if (ringRef.current) ringRef.current.visible = false;
+    }
+
+    // Animate hexagonal Aegis Shield dome
+    if (shieldRef.current) {
+      shieldRef.current.visible = hasShield;
+      if (hasShield) {
+        shieldRef.current.rotation.y = t * 0.45;
+        const pulse = 1 + Math.sin(t * 3.5) * 0.015;
+        shieldRef.current.scale.setScalar(pulse);
+      }
+    }
+
+    // Animate drifting 3D arcane fog clouds
+    if (fogGroupRef.current) {
+      fogGroupRef.current.visible = fogActive;
+      if (fogActive) {
+        fogGroupRef.current.rotation.y = Math.sin(t * 0.5) * 0.25;
+        fogGroupRef.current.position.x = Math.sin(t * 0.9) * 0.45;
+      }
+    }
+
+    // Animate rising Zero Gravity anti-gravity cosmic motes
+    if (zeroGMotesRef.current) {
+      zeroGMotesRef.current.visible = zeroGravity;
+      if (zeroGravity) {
+        for (let i = 0; i < ZEROG_MOTE_COUNT; i++) {
+          const m = zeroGSeeds[i];
+          const y = 0.2 + ((t * m.speed + m.phase) % 2.8);
+          const fade = Math.sin(((y - 0.2) / 2.8) * Math.PI);
+          DUMMY.position.set(
+            m.x + Math.sin(t * 1.3 + m.phase) * 0.14,
+            y,
+            m.z + Math.cos(t * 1.1 + m.phase) * 0.14
+          );
+          DUMMY.rotation.set(t * 1.5 + i, t * 2.1, i);
+          DUMMY.scale.setScalar(Math.max(0.001, m.scale * fade));
+          DUMMY.updateMatrix();
+          zeroGMotesRef.current.setMatrixAt(i, DUMMY.matrix);
+          zeroGMotesRef.current.setColorAt(i, m.color);
+        }
+        zeroGMotesRef.current.instanceMatrix.needsUpdate = true;
+        if (zeroGMotesRef.current.instanceColor) {
+          zeroGMotesRef.current.instanceColor.needsUpdate = true;
+        }
+      }
+    }
+
+    // Animate End-of-Match victory confetti
+    if (confettiRef.current) {
+      confettiRef.current.visible = finished;
+      if (finished) {
+        for (let i = 0; i < CONFETTI_COUNT; i++) {
+          const c = confettiSeeds[i];
+          const y = ((c.y - t * c.speed) % 6.5 + 6.5) % 6.5;
+          DUMMY.position.set(
+            c.x + Math.sin(t * 2 + i) * 0.35,
+            y,
+            c.z + Math.cos(t * 1.7 + i) * 0.35
+          );
+          DUMMY.rotation.set(t * c.rotSpeed, t * 2, i);
+          DUMMY.scale.set(0.16, 0.08, 0.02);
+          DUMMY.updateMatrix();
+          confettiRef.current.setMatrixAt(i, DUMMY.matrix);
+          confettiRef.current.setColorAt(i, c.color);
+        }
+        confettiRef.current.instanceMatrix.needsUpdate = true;
+        if (confettiRef.current.instanceColor) {
+          confettiRef.current.instanceColor.needsUpdate = true;
+        }
+      }
+    }
+  });
+
+  return (
+    <group>
+      {/* Instanced spark burst */}
+      <instancedMesh
+        ref={burstMeshRef}
+        args={[undefined, undefined, PARTICLE_COUNT]}
+        visible={false}
+        frustumCulled={false}
+      >
+        <octahedronGeometry args={[0.7, 0]} />
+        <meshBasicMaterial color="#F59E0B" toneMapped={false} />
+      </instancedMesh>
+
+      {/* Expanding 3D arcane shockwave ring */}
+      <mesh
+        ref={ringRef}
+        position={[0, 1.06, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        visible={false}
+      >
+        <ringGeometry args={[0.75, 0.92, 36]} />
+        <meshBasicMaterial
+          ref={ringMatRef}
+          color="#F59E0B"
+          transparent
+          opacity={0}
+          side={THREE.DoubleSide}
+          toneMapped={false}
+        />
+      </mesh>
+
+      {/* Hexagonal Aegis Shield Dome */}
+      <mesh ref={shieldRef} position={[0, 0.25, 0]} visible={false}>
+        <sphereGeometry args={[3.7, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.48]} />
+        <meshBasicMaterial
+          color="#22D3EE"
+          wireframe
+          transparent
+          opacity={0.34}
+        />
+      </mesh>
+
+      {/* Swirling 3D Arcane Fog Mist */}
+      <group ref={fogGroupRef} position={[0, 1.48, 0]} visible={false}>
+        {[
+          [-1.3, 0, -1.1, 2.7],
+          [1.2, 0.12, -0.7, 2.9],
+          [0, 0.2, 0.9, 3.2],
+          [-1.1, 0.08, 1.3, 2.5],
+          [1.4, 0.05, 1.1, 2.6],
+        ].map(([x, y, z, r], i) => (
+          <mesh key={i} position={[x, y, z]} rotation={[-Math.PI / 2, 0, i]}>
+            <circleGeometry args={[r, 20]} />
+            <meshBasicMaterial
+              color="#CBD5E1"
+              transparent
+              opacity={0.58}
+              depthWrite={false}
+            />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Blood Moon crimson rim light */}
+      {bloodMoon && (
+        <pointLight position={[0, 4.5, 0]} color="#EF4444" intensity={65} distance={14} />
+      )}
+
+      {/* Zero Gravity AOE rising anti-gravity motes & cosmic underlight */}
+      {zeroGravity && (
+        <pointLight position={[0, 2.0, 0]} color="#818cf8" intensity={22} distance={12} />
+      )}
+      <instancedMesh
+        ref={zeroGMotesRef}
+        args={[undefined, undefined, ZEROG_MOTE_COUNT]}
+        visible={false}
+        frustumCulled={false}
+      >
+        <octahedronGeometry args={[1, 0]} />
+        <meshBasicMaterial transparent opacity={0.85} toneMapped={false} />
+      </instancedMesh>
+
+      {/* Victory 3D Confetti */}
+      <instancedMesh
+        ref={confettiRef}
+        args={[undefined, undefined, CONFETTI_COUNT]}
+        visible={false}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial />
+      </instancedMesh>
+    </group>
+  );
+}
+
+function triggerBurst(
+  bs: {
+    age: number;
+    color: THREE.Color;
+    velocities: THREE.Vector3[];
+    starts: THREE.Vector3[];
+  },
+  hex: string
+) {
+  bs.age = 0;
+  bs.color.set(hex);
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    const angle = (i / PARTICLE_COUNT) * Math.PI * 2 + Math.random() * 0.3;
+    const speed = 1.8 + Math.random() * 3.6;
+    bs.starts[i].set(
+      (Math.random() - 0.5) * 2.2,
+      0.95,
+      (Math.random() - 0.5) * 2.2
+    );
+    bs.velocities[i].set(
+      Math.cos(angle) * speed,
+      3.5 + Math.random() * 3.8,
+      Math.sin(angle) * speed
+    );
+  }
+}

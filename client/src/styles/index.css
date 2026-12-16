@@ -1,0 +1,504 @@
+@import "tailwindcss";
+
+:root {
+  --app-vh: 100dvh;
+  --bg-table: #1a110b;
+  --bg-surface: #2b2019;
+  --bg-card: #f6eedd;
+  --ink-primary: #241e1a;
+  --ink-muted: #6e6357;
+  --accent-gold: #c98f2c;
+  --accent-emerald: #178a65;
+  --accent-crimson: #c2394a;
+  --accent-violet: #6f42c1;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: var(--app-vh);
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--bg-table);
+  color: var(--ink-primary);
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+.font-display {
+  font-family: "Cinzel", Georgia, serif;
+}
+
+.font-marker {
+  font-family: "Permanent Marker", "Segoe Print", "Bradley Hand", cursive;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+
+/* In-game table. Two photographs are painted for the two board placements:
+   desktop keeps its props in the left and right thirds around a clear centre,
+   portrait keeps them at the top and bottom. The tray sits at the centre of
+   the canvas (about 49% down), the same place the clear wood is. A light
+   vignette only darkens the outer edges so the middle stays photographic. */
+.arcane-table-bg {
+  background-color: #1a110b;
+  background-image:
+    radial-gradient(ellipse at 50% 49%, rgba(20, 12, 7, 0) 38%, rgba(20, 12, 7, 0.5) 100%),
+    url(/game-table-desktop.webp);
+  background-size: cover;
+  background-position: 50% 50%;
+}
+@media (max-aspect-ratio: 1/1) {
+  .arcane-table-bg {
+    background-image:
+      radial-gradient(ellipse at 50% 49%, rgba(20, 12, 7, 0) 45%, rgba(20, 12, 7, 0.45) 100%),
+      url(/game-table-mobile.webp);
+  }
+}
+
+/* ------------------------------------------------------------------
+   Modal dressing, painted with Nano Banana 3 (client/public/ui):
+   - .awf-modal   a walnut picture frame with brass corner brackets, drawn as a
+                  9-slice border-image over the edge so it fits every modal size
+   - .awf-wood    walnut plank strip for headers
+   - .awf-paper   calm cream paper for reading areas
+   - .awf-strip   paper tinted a little darker for filter and tab rows
+   - .awf-plate   brass title plaque, dark engraved text
+   ------------------------------------------------------------------ */
+.awf-modal {
+  --awf-fw: 14px;
+  position: relative;
+  padding: var(--awf-fw);
+  border-radius: 6px;
+  background: #3a2a1d url(/ui/modal-paper.webp) center / cover;
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.6), 0 2px 0 rgba(255, 233, 180, 0.12) inset;
+}
+@media (min-width: 640px) {
+  .awf-modal {
+    --awf-fw: 22px;
+  }
+}
+.awf-modal::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  border: var(--awf-fw) solid transparent;
+  border-image: url(/ui/modal-frame.webp) 52 / var(--awf-fw) stretch;
+}
+.awf-modal-in {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 0%;
+  flex-direction: column;
+  overflow: hidden;
+  background: #f6eedd url(/ui/modal-paper.webp) center / cover;
+}
+/* The grimoire's own parchment, painted for the book (client/public/ui/book-paper.webp) */
+.awf-bookpaper {
+  background: #eee0bf url(/ui/book-paper.webp) center / 100% 100% no-repeat;
+}
+.awf-wood {
+  background: #2a1b12 url(/ui/modal-wood.webp) center / cover;
+  color: #f4e9d2;
+}
+.awf-paper {
+  background: #f6eedd url(/ui/modal-paper.webp) center / cover;
+}
+.awf-strip {
+  background:
+    linear-gradient(rgba(130, 90, 45, 0.16), rgba(130, 90, 45, 0.16)),
+    #efe4cc url(/ui/modal-paper.webp) center / cover;
+}
+.awf-plate {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 1.6rem;
+  color: #2a1b12;
+  text-shadow: 0 1px 0 rgba(255, 240, 200, 0.55);
+  background: url(/ui/modal-plate.webp) center / 100% 100% no-repeat;
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.45));
+}
+
+/* Dappled leaf shadows over the grimoire desk and the book. Like the canopy layers in the reference spellbook they
+   live in the room: two layers drift by themselves at different speeds, and neither follows the pointer or the book. */
+.awf-desk-shadow {
+  contain: strict;
+}
+.awf-shadow-layer {
+  position: absolute;
+  inset: -10%;
+  background: url(/ui/desk-shadow.webp) center / cover no-repeat;
+  will-change: transform;
+}
+.awf-shadow-a {
+  opacity: 0.66;
+  animation: shadowDriftA 26s ease-in-out infinite alternate;
+}
+.awf-shadow-b {
+  opacity: 0.34;
+  animation: shadowDriftB 38s ease-in-out infinite alternate;
+}
+@keyframes shadowDriftA {
+  from {
+    transform: translate3d(-3.2%, -2%, 0) rotate(-1.4deg) scale(1.02);
+  }
+  to {
+    transform: translate3d(3.4%, 2.4%, 0) rotate(1.2deg) scale(1.1);
+  }
+}
+@keyframes shadowDriftB {
+  from {
+    transform: translate3d(3%, 2.6%, 0) rotate(1.6deg) scale(-1.14, 1.14);
+  }
+  to {
+    transform: translate3d(-3.4%, -2.2%, 0) rotate(-1.2deg) scale(-1.06, 1.06);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .awf-shadow-a,
+  .awf-shadow-b {
+    animation: none;
+  }
+  .awf-shadow-b {
+    transform: scale(-1.1, 1.1);
+  }
+}
+
+/* ------------------------------------------------------------------
+   Collectible card finish: a brass edge around painted enamel stock, with
+   a pointer-driven holographic foil (colour-dodge sweep, holo texture,
+   sparkle, glare). Rarity decides how many layers a card gets.
+   ------------------------------------------------------------------ */
+.tcard {
+  --mx: 50%;
+  --my: 50%;
+  --rx: 0deg;
+  --ry: 0deg;
+  --bgx: 50%;
+  --bgy: 50%;
+  --c1: #00e7ff;
+  --c2: #ff00e7;
+  position: relative;
+  isolation: isolate;
+  transform: perspective(720px) rotateX(var(--rx)) rotateY(var(--ry));
+  transition: transform 0.45s ease, box-shadow 0.25s ease;
+  will-change: transform;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 8px 18px -6px rgba(0, 0, 0, 0.55);
+}
+.tcard.is-active {
+  transition: transform 0.08s linear, box-shadow 0.2s ease;
+  box-shadow:
+    -12px -12px 26px -16px var(--c1),
+    12px 12px 26px -16px var(--c2),
+    0 0 14px 1px rgba(255, 255, 255, 0.18),
+    0 22px 28px -14px rgba(0, 0, 0, 0.6);
+}
+
+.tcard-face {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  background-size: cover;
+  background-position: center;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.tcard-foil,
+.tcard-holo,
+.tcard-sparkle,
+.tcard-glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+.tcard-foil {
+  z-index: 3;
+  mix-blend-mode: color-dodge;
+  background-image: linear-gradient(
+    115deg,
+    transparent 0%,
+    var(--c1) 25%,
+    transparent 47%,
+    transparent 53%,
+    var(--c2) 75%,
+    transparent 100%
+  );
+  background-size: 300% 300%;
+  background-position: var(--bgx) var(--bgy);
+  opacity: 0.5;
+  filter: brightness(0.5) contrast(1);
+  animation: foilDrift 7s ease-in-out infinite alternate;
+}
+.tcard.is-active .tcard-foil {
+  animation: none;
+  background-image: linear-gradient(110deg, transparent 25%, var(--c1) 48%, var(--c2) 52%, transparent 75%);
+  background-size: 250% 250%;
+  opacity: 0.7;
+  filter: brightness(0.6) contrast(1.25);
+}
+
+.tcard-holo {
+  z-index: 4;
+  mix-blend-mode: color-dodge;
+  background-image:
+    url(/card-frames/holo.jpg),
+    linear-gradient(125deg, #ff008450 15%, #fca40040 30%, #ffff0030 40%, #00ff8a20 60%, #00cfff40 70%, #cc4cfa50 85%);
+  background-size: 170%;
+  background-blend-mode: overlay;
+  background-position: var(--bgx) var(--bgy);
+  opacity: 0.22;
+  filter: saturate(0.85);
+  animation: foilDrift 9s ease-in-out infinite alternate-reverse;
+}
+.tcard.is-active .tcard-holo {
+  animation: none;
+  opacity: 0.5;
+}
+
+.tcard-sparkle {
+  z-index: 5;
+  mix-blend-mode: color-dodge;
+  background-image: var(--sparkle);
+  background-size: 130px;
+  background-position: var(--bgx) var(--bgy);
+  opacity: 0.7;
+  animation: sparkleTwinkle 2.6s ease-in-out infinite;
+}
+.tcard.is-active .tcard-sparkle {
+  animation: none;
+  opacity: 1;
+  filter: brightness(1.25);
+}
+
+.tcard-glare {
+  z-index: 6;
+  mix-blend-mode: overlay;
+  background: radial-gradient(
+    farthest-corner circle at var(--mx) var(--my),
+    rgba(255, 255, 255, 0.7) 0%,
+    rgba(255, 255, 255, 0.22) 28%,
+    rgba(0, 0, 0, 0.32) 100%
+  );
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+.tcard.is-active .tcard-glare {
+  opacity: 0.55;
+}
+
+/* Flight mode: no pointer is available, so the foil sweeps by itself and
+   a bright glare band crosses the card while it slows in the middle. */
+.tcard-flight {
+  box-shadow:
+    -14px -14px 30px -16px var(--c1),
+    14px 14px 30px -16px var(--c2),
+    0 0 18px 2px rgba(255, 255, 255, 0.22),
+    0 26px 34px -16px rgba(0, 0, 0, 0.65);
+}
+.tcard-flight .tcard-foil {
+  animation: flightDrift var(--flight, 3s) ease-in-out both;
+  background-image: linear-gradient(110deg, transparent 25%, var(--c1) 48%, var(--c2) 52%, transparent 75%);
+  background-size: 250% 250%;
+  opacity: 0.85;
+  filter: brightness(0.62) contrast(1.3);
+}
+.tcard-flight .tcard-holo {
+  animation: flightDrift var(--flight, 3s) ease-in-out reverse both;
+  opacity: 0.55;
+}
+.tcard-flight .tcard-sparkle {
+  animation: flightSparkle 0.9s ease-in-out infinite;
+  opacity: 1;
+}
+.tcard-flight .tcard-glare {
+  opacity: 1;
+  mix-blend-mode: screen;
+  background: linear-gradient(
+    105deg,
+    transparent 38%,
+    rgba(255, 255, 255, 0.18) 44%,
+    rgba(255, 255, 255, 0.78) 50%,
+    rgba(255, 255, 255, 0.18) 56%,
+    transparent 62%
+  );
+  background-size: 300% 100%;
+  animation: flightGlare var(--flight, 3s) linear both;
+}
+
+/* Text that always fits on one line: the font shrinks with the number of characters and the card's own width
+   (the card is a size container). --len characters, --base the largest size, --chrome the width taken by neighbours. */
+.tcard-fit {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  font-size: clamp(5.5px, calc((100cqw - var(--chrome, 40px)) / (var(--len, 10) * 0.64)), var(--base, 10px));
+}
+
+/* Inside the spellbook a card is a flat printed card: no 3D tilt, no idle animation, no hover growth.
+   The page itself rotates in 3D, so anything animating inside it would be re-painted every frame (flicker). */
+.awf-bookcards .tcard {
+  transform: none !important;
+  translate: none !important;
+  scale: none !important;
+  will-change: auto !important;
+  transition: box-shadow 0.2s ease !important;
+}
+.awf-bookcards .tcard-foil,
+.awf-bookcards .tcard-holo,
+.awf-bookcards .tcard-sparkle {
+  animation: none !important;
+}
+.awf-bookcards .tcard-glare {
+  display: none;
+}
+.awf-bookcards .tcard:hover {
+  box-shadow: 0 0 0 2px rgba(224, 189, 106, 0.9), 0 6px 14px -4px rgba(0, 0, 0, 0.55);
+}
+
+/* Parchment text boxes sit above the foil so the words stay readable */
+.tcard-text {
+  position: relative;
+  z-index: 10;
+}
+
+@keyframes foilDrift {
+  0% {
+    background-position: 22% 28%;
+  }
+  100% {
+    background-position: 78% 72%;
+  }
+}
+@keyframes flightDrift {
+  0% {
+    background-position: 8% 8%;
+  }
+  100% {
+    background-position: 92% 92%;
+  }
+}
+@keyframes flightGlare {
+  0%,
+  26% {
+    background-position: 100% 0;
+  }
+  74%,
+  100% {
+    background-position: 0% 0;
+  }
+}
+@keyframes flightSparkle {
+  0%,
+  100% {
+    opacity: 0.55;
+    background-position: 36% 40%;
+    filter: brightness(1);
+  }
+  50% {
+    opacity: 1;
+    background-position: 62% 58%;
+    filter: brightness(1.5);
+  }
+}
+@keyframes sparkleTwinkle {
+  0%,
+  100% {
+    opacity: 0.35;
+    background-position: 40% 40%;
+  }
+  50% {
+    opacity: 0.95;
+    background-position: 58% 56%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tcard,
+  .tcard-foil,
+  .tcard-holo,
+  .tcard-sparkle,
+  .tcard-glare {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Yu-Gi-Oh metallic holographic foil shimmer */
+@keyframes holoShimmer {
+  0% {
+    background-position: -180% 0;
+  }
+  100% {
+    background-position: 180% 0;
+  }
+}
+
+.card-foil-shimmer {
+  background-image: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.12) 38%,
+    rgba(255, 235, 165, 0.42) 50%,
+    rgba(165, 230, 255, 0.28) 58%,
+    transparent 76%
+  );
+  background-size: 260% 100%;
+  animation: holoShimmer 3.2s linear infinite;
+}
+
+@keyframes mythicAura {
+  0%,
+  100% {
+    box-shadow: 0 0 12px rgba(245, 190, 66, 0.55), 0 0 26px rgba(155, 89, 255, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 20px rgba(255, 215, 95, 0.85), 0 0 36px rgba(185, 120, 255, 0.55);
+  }
+}
+
+.card-mythic-glow {
+  animation: mythicAura 2s ease-in-out infinite;
+}
+
+@keyframes inputShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  45% { transform: translateX(6px); }
+  70% { transform: translateX(-4px); }
+  88% { transform: translateX(3px); }
+}
+
+.animate-input-shake {
+  animation: inputShake 0.32s ease-in-out;
+}
+
+/* Hide scrollbars cleanly in compact opponent strip */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

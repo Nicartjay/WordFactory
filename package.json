@@ -1,0 +1,21 @@
+{
+  "name": "arcane-word-factory",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c cyan,magenta \"npm run dev -w @wordfactory/server\" \"npm run dev -w @wordfactory/client\"",
+    "build": "npm run build -w @wordfactory/shared && npm run build -w @wordfactory/server && npm run build -w @wordfactory/client",
+    "test": "npm run test -w @wordfactory/shared && npm run test -w @wordfactory/server",
+    "start": "npm run start -w @wordfactory/server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

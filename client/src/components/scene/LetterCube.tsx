@@ -1,0 +1,884 @@
+import { useFrame } from "@react-three/fiber";
+import { memo, useEffect, useMemo, useRef } from "react";
+import {
+  Color,
+  DoubleSide,
+  MeshPhysicalMaterial,
+  MeshStandardMaterial,
+  type Group,
+  type Mesh,
+  type MeshBasicMaterial,
+} from "three";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import {
+  FACTORY_DICE_5X5,
+  VOWELS,
+  type BoardTile,
+} from "@wordfactory/shared";
+import {
+  getDecoyFaceTexture,
+  getDisabledFaceTexture,
+  getFaceTexture,
+  getGlitchFaceTexture,
+  getInkTexture,
+  getSideFaceTexture,
+  getStaticFaceTexture,
+  getVolatileFaceTexture,
+} from "./cubeTextures";
+import { getEngraveBump, getGlazeGrain } from "./materialTextures";
+import { soundEngine } from "../../audio/soundEngine";
+import {
+  CUBE,
+  CUBE_HALF,
+  PITCH,
+  REST_Y,
+  TONE_COLOR,
+  damp,
+  easeOutCubic,
+  hash01,
+  tilePos,
+  type PathTone,
+} from "./constants";
+
+// Full chunky 1:1:1 beveled 3D die geometry (shared across all 25 dice)
+const boxGeo = new RoundedBoxGeometry(CUBE, CUBE, CUBE, 4, 0.12);
+const shellGeo = new RoundedBoxGeometry(
+  CUBE * 1.12,
+  CUBE * 1.12,
+  CUBE * 1.12,
+  3,
+  0.14
+);
+
+const SHAKE_MS = 1150;
+const SKY_DROP_S = 0.78;
+const EXPLODE_S = 0.85;
+const SHARD_COUNT = 8;
+const SIDE_FACE_INDICES = [0, 1, 3, 4, 5] as const; // +X, -X, -Y, +Z, -Z
+const GLITCH_ALPHABET = "ABCDEFGHJKLMNPQRSTVWXYZ";
+
+const BLACK = new Color("#000000");
+const WHITE = new Color("#ffffff");
+const DISABLED_TINT = new Color("#475569");
+const ZEROG_GLOW = new Color("#6366f1");
+const GLITCH_CYAN = new Color("#22d3ee");
+const GLITCH_MAGENTA = new Color("#f43f5e");
+const DISABLED_CRIMSON = new Color("#dc2626");
+const SEAL_VIOLET = new Color("#8b5cf6");
+const SEAL_TINT = new Color("#7c6aa6");
+const VOLATILE_EMBER = new Color("#f97316");
+
+const SHARD_DIRS = Array.from({ length: SHARD_COUNT }, (_, i) => {
+  const angle = (i / SHARD_COUNT) * Math.PI * 2 + 0.35;
+  const speed = 1.65 + (i % 3) * 0.65;
+  return {
+    vx: Math.cos(angle) * speed,
+    vy: 3.1 + (i % 2) * 1.35,
+    vz: Math.sin(angle) * speed,
+    rx: 6 + i * 1.5,
+    ry: 5 + i * 1.1,
+  };
+});
+
+/**
+ * Picks 5 realistic adjacent letters for the 5 non-top faces (+X, -X, -Y, +Z, -Z)
+ * of a physical 6-sided Word Factory die, derived from FACTORY_DICE_5X5 so every
+ * side of the cube shows authentic carved letters during tumbles, sky-drops & Zero Gravity.
+ */
+function pickSideLetters(
+  tileIdx: number,
+  topLetter: string,
+  shuffleSeq: number
+): [string, string, string, string, string] {
+  const dieIdx = (tileIdx * 7 + shuffleSeq * 11) % FACTORY_DICE_5X5.length;
+  const die = FACTORY_DICE_5X5[dieIdx];
+  const pool = [...die];
+  const topPos = pool.indexOf(topLetter);
+  if (topPos !== -1) {
+    pool.splice(topPos, 1);
+  } else {
+    pool.pop();
+  }
+
+  const rot = Math.floor(hash01(tileIdx + shuffleSeq * 13, 31) * pool.length);
+  const out: string[] = [];
+  const counts = new Map<string, number>();
+
+  for (let s = 0; s < 5; s++) {
+    let ch = pool[(s + rot) % pool.length] ?? "E";
+    const seen = counts.get(ch) ?? 0;
+    if (seen >= 1 || ch === topLetter) {
+      const altDie =
+        FACTORY_DICE_5X5[(dieIdx + s * 4 + 3) % FACTORY_DICE_5X5.length];
+      for (let k = 0; k < altDie.length; k++) {
+        const cand = altDie[(k + s + tileIdx) % altDie.length];
+        if (cand !== topLetter && (counts.get(cand) ?? 0) === 0) {
+          ch = cand;
+          break;
+        }
+      }
+    }
+    counts.set(ch, (counts.get(ch) ?? 0) + 1);
+    out.push(ch);
+  }
+
+  return out as [string, string, string, string, string];
+}
+
+interface LetterCubeProps {
+  tile: BoardTile;
+  litIndex: number; // 0-based order in path or -1
+  tone: PathTone;
+  shuffleSeq: number;
+  rattling: boolean;
+  zeroGravityUntil: number;
+  /** While the No Vowel Start curse is on me (epoch ms), every vowel cube is warded shut. */
+  sealVowelsUntil: number;
+  onPointerStartCube: (index: number) => void;
+  onPointerEnterCube: (index: number) => void;
+}
+
+function LetterCubeImpl({
+  tile,
+  litIndex,
+  tone,
+  shuffleSeq,
+  rattling,
+  zeroGravityUntil,
+  sealVowelsUntil,
+  onPointerStartCube,
+  onPointerEnterCube,
+}: LetterCubeProps) {
+  const group = useRef<Group>(null);
+  const pickRef = useRef<Mesh>(null);
+  const mat = useRef<MeshPhysicalMaterial>(null);
+  const iceMat = useRef<MeshStandardMaterial>(null);
+  const inkRef = useRef<Mesh>(null);
+  const volatileRingRef = useRef<Mesh>(null);
+  const craterGroupRef = useRef<Group>(null);
+  const craterRingRef = useRef<Mesh>(null);
+  const craterFillMatRef = useRef<MeshBasicMaterial>(null);
+  const explosionGroupRef = useRef<Group>(null);
+  const shardRefs = useRef<(Mesh | null)[]>([]);
+  const blastRingRef = useRef<Mesh>(null);
+  const blastRingMatRef = useRef<MeshBasicMaterial>(null);
+  const landRingRef = useRef<Mesh>(null);
+  const landRingMatRef = useRef<MeshBasicMaterial>(null);
+  const sealGroupRef = useRef<Group>(null);
+  const sealMatRef = useRef<MeshBasicMaterial>(null);
+
+  const idx = tile.index;
+  const isVowel = (VOWELS as readonly string[]).includes(tile.letter);
+  const [bx, , bz] = tilePos(idx);
+  const skyDropSeq = tile.skyDropSeq ?? 0;
+
+  const liveStatus =
+    tile.status && tile.status.expiresAt > Date.now() ? tile.status : null;
+  const statusType = liveStatus?.type ?? null;
+  const statusExpiresAt = liveStatus?.expiresAt ?? 0;
+
+  const frozen = statusType === "FROZEN";
+  const stone = statusType === "PETRIFIED";
+  const inked = statusType === "INKED";
+  const jitter = statusType === "STATIC";
+  const glitched = statusType === "GLITCHED";
+  const decoy = statusType === "DECOY";
+  const disabled = statusType === "DISABLED";
+  const volatile = statusType === "VOLATILE" || tile.special === "EMBER";
+  const blasted = statusType === "BLASTED";
+
+  const shownLetter =
+    statusType === "DECOY" && liveStatus?.decoyLetter
+      ? liveStatus.decoyLetter
+      : tile.letter;
+
+  const st = useRef({
+    scale: 1,
+    shakeStart: -1,
+    seenSeq: shuffleSeq,
+    seenSkyDrop: skyDropSeq,
+    skyDropStart: -1,
+    landPlayed: false,
+    wasBlasted: blasted,
+    explodeStart: -1,
+    lit: -1,
+    pop: 0,
+    zgMix: 0,
+    zgSteadiness: 1,
+    disabledDrop: 0,
+    seal: 0,
+    sealStart: -1,
+    lastGlitchBucket: -1,
+    lastStaticBucket: -1,
+  });
+
+  if (st.current.seenSeq !== shuffleSeq) {
+    st.current.seenSeq = shuffleSeq;
+    st.current.shakeStart = -2;
+  }
+  if (st.current.seenSkyDrop !== skyDropSeq) {
+    st.current.seenSkyDrop = skyDropSeq;
+    st.current.skyDropStart = -2;
+    st.current.landPlayed = false;
+  }
+  if (!st.current.wasBlasted && blasted) {
+    st.current.explodeStart = -2;
+  }
+  st.current.wasBlasted = blasted;
+  st.current.lit = litIndex;
+
+  const baseTex = useMemo(() => {
+    if (disabled) return getDisabledFaceTexture(shownLetter);
+    if (decoy) return getDecoyFaceTexture(shownLetter, tile.special);
+    if (volatile) return getVolatileFaceTexture(shownLetter, tile.special);
+    return getFaceTexture(shownLetter, tile.special);
+  }, [shownLetter, tile.special, disabled, volatile, decoy]);
+
+  const engraveTex = useMemo(
+    () => getEngraveBump(shownLetter === "?" ? "?" : shownLetter),
+    [shownLetter]
+  );
+
+  const sideLetters = useMemo(
+    () => pickSideLetters(idx, shownLetter, shuffleSeq + skyDropSeq),
+    [idx, shownLetter, shuffleSeq, skyDropSeq]
+  );
+  const sideMats = useMemo(
+    () =>
+      sideLetters.map(
+        (letter) =>
+          new MeshPhysicalMaterial({
+            map: getSideFaceTexture(letter, tile.special),
+            bumpMap: getGlazeGrain(),
+            bumpScale: 0.55,
+            roughness: 0.46,
+            metalness: 0.02,
+            clearcoat: 0.45,
+            clearcoatRoughness: 0.28,
+            envMapIntensity: 0.9,
+          })
+      ),
+    [sideLetters, tile.special]
+  );
+  useEffect(
+    () => () => {
+      for (const sm of sideMats) sm.dispose();
+    },
+    [sideMats]
+  );
+
+  // Ensure material map resets cleanly whenever status/letter changes
+  useEffect(() => {
+    if (mat.current && !glitched && !jitter) {
+      mat.current.map = baseTex;
+      mat.current.needsUpdate = true;
+    }
+  }, [baseTex, glitched, jitter]);
+
+  const inkTex = useMemo(() => getInkTexture(), []);
+  const litColor = useMemo(() => TONE_COLOR[tone], [tone]);
+
+  useFrame((state, dtRaw) => {
+    const g = group.current;
+    if (!g) return;
+    const dt = Math.min(dtRaw, 0.05);
+    const t = state.clock.elapsedTime;
+    const s = st.current;
+
+    if (s.shakeStart === -2) s.shakeStart = t + hash01(idx, 1) * 0.28;
+    if (s.skyDropStart === -2) s.skyDropStart = t;
+    if (s.explodeStart === -2) s.explodeStart = t;
+
+    // ── Local 3D cube shatter explosion burst ──
+    if (explosionGroupRef.current) {
+      if (s.explodeStart >= 0) {
+        const age = t - s.explodeStart;
+        if (age >= EXPLODE_S) {
+          s.explodeStart = -1;
+          explosionGroupRef.current.visible = false;
+        } else {
+          const p = age / EXPLODE_S;
+          const inv = 1 - p;
+          explosionGroupRef.current.visible = true;
+          for (let i = 0; i < SHARD_COUNT; i++) {
+            const shard = shardRefs.current[i];
+            if (!shard) continue;
+            const d = SHARD_DIRS[i];
+            shard.position.set(
+              d.vx * age,
+              Math.max(0.08, REST_Y + d.vy * age - 6.8 * age * age),
+              d.vz * age
+            );
+            shard.rotation.set(d.rx * age, d.ry * age, i);
+            shard.scale.setScalar(Math.max(0.001, inv * 0.24));
+          }
+          if (blastRingRef.current && blastRingMatRef.current) {
+            blastRingRef.current.scale.setScalar(0.35 + p * 1.45);
+            blastRingMatRef.current.opacity = inv * 0.92;
+          }
+        }
+      } else {
+        explosionGroupRef.current.visible = false;
+      }
+    }
+
+    // ── Blasted empty 5-second smoking crater indicator ──
+    if (craterGroupRef.current) {
+      craterGroupRef.current.visible = blasted;
+      if (blasted) {
+        const remaining = Math.max(0, statusExpiresAt - Date.now());
+        const progress = Math.min(1, 1 - remaining / 5000);
+        if (craterRingRef.current) {
+          craterRingRef.current.rotation.z = t * 1.6 + idx;
+          const pulse = 0.85 + Math.sin(t * 7 + idx) * 0.08;
+          craterRingRef.current.scale.setScalar(pulse);
+        }
+        if (craterFillMatRef.current) {
+          // Brightens from ember orange to bright gold-cyan right before sky-drop!
+          craterFillMatRef.current.color.set(
+            progress > 0.78 ? "#38bdf8" : "#f97316"
+          );
+          craterFillMatRef.current.opacity = 0.35 + progress * 0.55;
+        }
+      }
+    }
+
+    // Hide physical cube while socket is a blasted crater
+    g.visible = !blasted;
+    if (blasted) return;
+
+    // ── Multi-bounce full 3D cube tumble & continuous lid rattle ──
+    let y = REST_Y;
+    let rx = 0;
+    let ry = 0;
+    let rz = 0;
+    let ox = 0;
+    let oz = 0;
+    let sx = 1;
+    let sy = 1;
+    let sz = 1;
+
+    if (s.shakeStart >= 0) {
+      const u = (t - s.shakeStart) / (SHAKE_MS / 1000);
+      if (u >= 1) {
+        s.shakeStart = -1;
+      } else if (u >= 0) {
+        const e = easeOutCubic(u);
+        const bounce =
+          Math.abs(Math.sin(u * Math.PI * (2 + hash01(idx, 2) * 1.5))) *
+          (1 - u) *
+          (0.75 + hash01(idx, 3) * 0.7);
+        y += bounce;
+        const k = 1 - e;
+        rx =
+          Math.PI *
+          2 *
+          Math.round(1 + hash01(idx, 4) * 2) *
+          k *
+          (hash01(idx, 5) > 0.5 ? 1 : -1);
+        ry = Math.PI * 2 * Math.round(hash01(idx, 6) * 2) * k;
+        rz =
+          Math.PI *
+          2 *
+          Math.round(1 + hash01(idx, 7) * 2) *
+          k *
+          (hash01(idx, 8) > 0.5 ? 1 : -1);
+        ox = Math.sin(u * 17 + idx) * 0.07 * k;
+        oz = Math.cos(u * 15 + idx * 1.7) * 0.07 * k;
+      }
+    }
+
+    // ── Falling from the sky refill animation (after 5s BLASTED crater!) ──
+    if (s.skyDropStart >= 0) {
+      const u = (t - s.skyDropStart) / SKY_DROP_S;
+      if (u >= 1) {
+        s.skyDropStart = -1;
+        if (landRingRef.current) landRingRef.current.visible = false;
+      } else if (u < 0.62) {
+        // Accelerating free-fall from high sky with 6-sided midair spin!
+        const p = u / 0.62;
+        y = REST_Y + 9.4 * (1 - p * p);
+        const rem = 1 - p;
+        rx += Math.PI * 2 * rem * (idx % 2 === 0 ? 1 : -1);
+        rz += Math.PI * 1.5 * rem * (idx % 3 === 0 ? -1 : 1);
+        ry += Math.PI * 2 * rem;
+        if (landRingRef.current) landRingRef.current.visible = false;
+      } else {
+        // Tactile slam bounce + squash-and-stretch + landing impact dust ring!
+        if (!s.landPlayed) {
+          s.landPlayed = true;
+          soundEngine.playCubeLand();
+        }
+        const b = (u - 0.62) / 0.38;
+        const rebound = Math.abs(Math.sin(b * Math.PI * 2)) * (1 - b) * 0.44;
+        y = REST_Y + rebound;
+        const squash = b < 0.25 ? 1 - Math.sin((b / 0.25) * Math.PI) * 0.16 : 1;
+        sy = squash;
+        sx = 1 + (1 - squash) * 0.55;
+        sz = sx;
+        if (landRingRef.current && landRingMatRef.current) {
+          landRingRef.current.visible = true;
+          landRingRef.current.scale.setScalar(0.45 + b * 1.15);
+          landRingMatRef.current.opacity = (1 - b) * 0.85;
+        }
+      }
+    } else if (landRingRef.current) {
+      landRingRef.current.visible = false;
+    }
+
+    if (rattling) {
+      const f = 26 + hash01(idx, 9) * 10;
+      y += Math.abs(Math.sin(t * f + idx)) * 0.2;
+      rx += Math.sin(t * f * 0.8 + idx) * 0.28;
+      rz += Math.cos(t * f * 0.9 + idx * 2) * 0.28;
+      ry += Math.sin(t * f * 0.6 + idx * 3) * 0.22;
+      ox += Math.sin(t * 31 + idx) * 0.05;
+      oz += Math.cos(t * 29 + idx * 2) * 0.05;
+    }
+
+    // ── Disabled cube physically sinks flush into the tray ──
+    s.disabledDrop = damp(s.disabledDrop, disabled ? 1 : 0, 12, dt);
+    y -= s.disabledDrop * 0.24;
+
+    // ── No Vowel Start: every vowel is warded shut. The cubes thud down one after another, shudder, then sit sunken
+    //    under a violet seal until the curse ends and they spring back up. ──
+    const sealing = isVowel && sealVowelsUntil > Date.now();
+    if (sealing && s.sealStart < 0) s.sealStart = t + hash01(idx, 61) * 0.45;
+    if (!sealing) s.sealStart = -1;
+    const sealOn = sealing && t >= s.sealStart;
+    s.seal = damp(s.seal, sealOn ? 1 : 0, sealOn ? 11 : 7, dt);
+    if (s.seal > 0.01) {
+      const age = t - s.sealStart;
+      y -= s.seal * 0.17;
+      if (sealOn && age < 0.5) {
+        // the landing shudder
+        const k = 1 - age / 0.5;
+        ox += Math.sin(t * 66 + idx) * 0.035 * k;
+        oz += Math.cos(t * 59 + idx * 2) * 0.035 * k;
+        y += Math.max(0, Math.sin(age * 22)) * 0.1 * k;
+      } else if (!sealing) {
+        // lifted: a small hop as the ward breaks
+        y += Math.sin(Math.min(1, s.seal) * Math.PI) * 0.06;
+      }
+    }
+    if (sealGroupRef.current && sealMatRef.current) {
+      const on = s.seal > 0.02;
+      sealGroupRef.current.visible = on;
+      if (on) {
+        sealGroupRef.current.rotation.y = t * 0.7 + idx;
+        sealGroupRef.current.scale.setScalar(0.7 + 0.3 * s.seal + (sealOn ? 0.06 * Math.sin(t * 3.1 + idx) : 0));
+        sealMatRef.current.opacity = s.seal * (0.78 + 0.18 * Math.sin(t * 4.2 + idx));
+      }
+    }
+
+    // ── Zero Gravity AOE: smooth lift-off, staggered floating, & 3-axis semi-rotation ──
+    const zgActive = zeroGravityUntil > Date.now();
+    s.zgMix = damp(s.zgMix, zgActive ? 1 : 0, zgActive ? 3.2 : 5.2, dt);
+    s.zgSteadiness = damp(s.zgSteadiness, s.lit >= 0 ? 0.24 : 1, 10, dt);
+
+    if (s.zgMix > 0.002 && s.skyDropStart < 0) {
+      const altSeed = hash01(idx, 21);
+      const bobFreq = 1.35 + hash01(idx, 22) * 0.55;
+      const pitchFreq = 0.92 + hash01(idx, 23) * 0.45;
+      const rollFreq = 0.82 + hash01(idx, 24) * 0.45;
+      const yawFreq = 0.62 + hash01(idx, 25) * 0.35;
+
+      const floatY =
+        0.66 + altSeed * 0.3 + Math.sin(t * bobFreq + idx * 1.15) * 0.22;
+      const rotAmp = s.zgMix * s.zgSteadiness;
+
+      y += s.zgMix * floatY;
+      rx += rotAmp * Math.sin(t * pitchFreq + idx * 1.7) * 0.56;
+      rz += rotAmp * Math.cos(t * rollFreq + idx * 2.3) * 0.56;
+      ry += rotAmp * Math.sin(t * yawFreq + idx * 3.1) * 0.66;
+      ox += s.zgMix * Math.sin(t * 0.75 + idx * 1.9) * 0.045;
+      oz += s.zgMix * Math.cos(t * 0.68 + idx * 2.7) * 0.045;
+    }
+
+    // ── Glitching cube: digital jitter + rapidly flickering corrupted face texture ──
+    if (glitched) {
+      const bucket = Math.floor(t * 9.5 + idx * 1.37);
+      if (bucket !== s.lastGlitchBucket && mat.current) {
+        s.lastGlitchBucket = bucket;
+        const showTrueFlash = bucket % 5 === 0;
+        const fakeIdx = Math.floor(hash01(bucket + idx * 17, 41) * GLITCH_ALPHABET.length);
+        const glitchGlyph = showTrueFlash ? tile.letter : GLITCH_ALPHABET[fakeIdx];
+        mat.current.map = getGlitchFaceTexture(glitchGlyph, bucket % 3);
+        mat.current.needsUpdate = true;
+      }
+      const snap = Math.floor(t * 18 + idx * 3);
+      ox += (hash01(snap, 51) - 0.5) * 0.07;
+      oz += (hash01(snap, 52) - 0.5) * 0.07;
+      ry += (hash01(snap, 53) - 0.5) * 0.16;
+      y += Math.max(0, Math.sin(t * 16 + idx * 4.1)) * 0.08;
+    } else if (s.lastGlitchBucket !== -1 && mat.current) {
+      s.lastGlitchBucket = -1;
+      mat.current.map = baseTex;
+      mat.current.needsUpdate = true;
+    }
+
+    if (jitter) {
+      // Crackling face: cycle through smeared, speckled static frames of the REAL letter
+      const staticBucket = Math.floor(t * 14 + idx * 0.9);
+      if (staticBucket !== s.lastStaticBucket && mat.current) {
+        s.lastStaticBucket = staticBucket;
+        mat.current.map = getStaticFaceTexture(tile.letter, staticBucket % 4);
+        mat.current.needsUpdate = true;
+      }
+      const hop = Math.max(0, Math.sin(t * 22 + idx * 5.3));
+      y += hop * 0.16;
+      ox += (hash01(Math.floor(t * 22) + idx, 11) - 0.5) * 0.09;
+      oz += (hash01(Math.floor(t * 22) + idx, 12) - 0.5) * 0.09;
+      rz += (hash01(Math.floor(t * 22) + idx, 13) - 0.5) * 0.25;
+    } else if (s.lastStaticBucket !== -1 && mat.current) {
+      s.lastStaticBucket = -1;
+      mat.current.map = baseTex;
+      mat.current.needsUpdate = true;
+    }
+
+    // ── Volatile armed explosive cube thermal tremble ──
+    if (volatile && !disabled) {
+      const pulse = Math.sin(t * 13 + idx * 2.1);
+      ox += pulse * 0.015;
+      oz += Math.cos(t * 11 + idx * 1.7) * 0.015;
+      if (volatileRingRef.current) {
+        volatileRingRef.current.rotation.z = -t * 2.2 + idx;
+        volatileRingRef.current.scale.setScalar(1 + pulse * 0.07);
+      }
+    }
+
+    // ── Lit spring hop ──
+    const lifted = s.lit >= 0 ? 0.2 : 0;
+    s.pop = damp(s.pop, lifted, 18, dt);
+    const targetScale = s.lit >= 0 ? 1.06 : 1;
+    s.scale = damp(s.scale, targetScale, 18, dt);
+
+    g.position.set(bx + ox, y + s.pop, bz + oz);
+    g.rotation.set(rx, ry, rz);
+    g.scale.set(s.scale * sx, s.scale * sy, s.scale * sz);
+
+    if (pickRef.current) {
+      pickRef.current.position.y = REST_Y + CUBE_HALF + 0.02 + s.zgMix * 0.8;
+    }
+
+    // ── Emissive pulse synchronized across top face & all 5 engraved side faces ──
+    const m = mat.current;
+    if (m) {
+      if (disabled) {
+        m.color.copy(WHITE);
+        m.emissive.copy(DISABLED_CRIMSON);
+        m.emissiveIntensity = 0.2 + Math.sin(t * 3.2 + idx) * 0.08;
+      } else if (s.lit >= 0) {
+        m.color.copy(WHITE);
+        const pulse = 0.5 + Math.sin(t * 6 - s.lit * 0.6) * 0.12;
+        m.emissive.copy(litColor);
+        m.emissiveIntensity = pulse;
+      } else if (s.seal > 0.04) {
+        m.color.copy(WHITE);
+        m.emissive.copy(SEAL_VIOLET);
+        m.emissiveIntensity = s.seal * (0.2 + Math.sin(t * 2.6 + idx) * 0.07);
+      } else if (glitched) {
+        m.color.copy(WHITE);
+        m.emissive.copy(Math.floor(t * 11 + idx) % 2 === 0 ? GLITCH_CYAN : GLITCH_MAGENTA);
+        m.emissiveIntensity = 0.34;
+      } else if (jitter) {
+        m.color.copy(WHITE);
+        m.emissive.set(Math.floor(t * 14 + idx) % 2 === 0 ? "#facc15" : "#e0f2fe");
+        m.emissiveIntensity = 0.3 + Math.max(0, Math.sin(t * 31 + idx * 2.1)) * 0.22;
+      } else if (decoy) {
+        m.color.copy(WHITE);
+        m.emissive.set("#7c3aed");
+        m.emissiveIntensity = 0.16 + Math.sin(t * 2.6 + idx) * 0.07;
+      } else if (volatile) {
+        m.color.copy(WHITE);
+        m.emissive.copy(VOLATILE_EMBER);
+        m.emissiveIntensity = 0.28 + Math.sin(t * 6.5 + idx) * 0.16;
+      } else if (tile.special === "CURSED") {
+        m.color.copy(WHITE);
+        m.emissive.set("#7a0f1a");
+        m.emissiveIntensity = 0.35 + Math.sin(t * 2.3 + idx) * 0.15;
+      } else if (tile.special === "VOLT") {
+        m.color.copy(WHITE);
+        m.emissive.set("#ffd426");
+        m.emissiveIntensity = 0.18 + Math.max(0, Math.sin(t * 9 + idx)) * 0.3;
+      } else if (tile.special === "WILD") {
+        m.color.copy(WHITE);
+        m.emissive.setHSL((t * 0.15 + idx * 0.07) % 1, 0.9, 0.55);
+        m.emissiveIntensity = 0.22;
+      } else if (tile.special === "PORTAL") {
+        m.color.copy(WHITE);
+        m.emissive.set("#7c4dff");
+        m.emissiveIntensity = 0.18 + Math.sin(t * 2 + idx) * 0.08;
+      } else if (s.zgMix > 0.04) {
+        m.color.copy(WHITE);
+        m.emissive.copy(ZEROG_GLOW);
+        m.emissiveIntensity =
+          (0.11 + Math.sin(t * 2.4 + idx * 0.9) * 0.04) * s.zgMix;
+      } else {
+        m.color.copy(WHITE);
+        m.emissive.copy(BLACK);
+        m.emissiveIntensity = 0;
+      }
+
+      // a warded cube is also dulled, as if a violet glaze had settled over the ceramic
+      if (s.seal > 0.01 && !disabled && s.lit < 0) m.color.lerp(SEAL_TINT, s.seal * 0.55);
+      const sideIntensity = m.emissiveIntensity * 0.78;
+      for (const sm of sideMats) {
+        sm.color.copy(disabled ? DISABLED_TINT : WHITE);
+        if (s.seal > 0.01 && !disabled) sm.color.lerp(SEAL_TINT, s.seal * 0.55);
+        sm.emissive.copy(m.emissive);
+        sm.emissiveIntensity = sideIntensity;
+      }
+    }
+
+    if (iceMat.current) {
+      iceMat.current.opacity = 0.5 + Math.sin(t * 3 + idx) * 0.06;
+    }
+    if (inkRef.current) {
+      inkRef.current.rotation.z = hash01(idx, 20) * 6.28;
+    }
+  });
+
+  return (
+    <>
+      <group ref={group} position={[bx, REST_Y, bz]}>
+        {/* Authentic 6-sided RoundedBoxGeometry: carved letters on ALL 6 faces */}
+        <mesh geometry={boxGeo} castShadow receiveShadow raycast={() => null}>
+          {SIDE_FACE_INDICES.map((faceIndex, i) => (
+            <primitive
+              key={faceIndex}
+              object={sideMats[i]}
+              attach={`material-${faceIndex}`}
+            />
+          ))}
+          <meshPhysicalMaterial
+            attach="material-2"
+            ref={mat}
+            map={baseTex}
+            bumpMap={engraveTex}
+            bumpScale={1.6}
+            roughness={0.4}
+            metalness={0.02}
+            clearcoat={0.6}
+            clearcoatRoughness={0.22}
+            envMapIntensity={1.05}
+          />
+        </mesh>
+
+        {/* Disabled glowing crimson X-seal barrier across sunken cube */}
+        {disabled && (
+          <group position={[0, CUBE_HALF + 0.03, 0]}>
+            <mesh rotation={[0, Math.PI / 4, 0]} raycast={() => null}>
+              <boxGeometry args={[CUBE * 0.92, 0.045, 0.11]} />
+              <meshStandardMaterial
+                color="#ef4444"
+                emissive="#ef4444"
+                emissiveIntensity={1.2}
+                roughness={0.2}
+                toneMapped={false}
+              />
+            </mesh>
+            <mesh rotation={[0, -Math.PI / 4, 0]} raycast={() => null}>
+              <boxGeometry args={[CUBE * 0.92, 0.045, 0.11]} />
+              <meshStandardMaterial
+                color="#ef4444"
+                emissive="#ef4444"
+                emissiveIntensity={1.2}
+                roughness={0.2}
+                toneMapped={false}
+              />
+            </mesh>
+          </group>
+        )}
+
+        {/* No Vowel Start ward: a violet no-entry seal laid on the sunken cube (vowels only) */}
+        {isVowel && (
+          <group ref={sealGroupRef} position={[0, CUBE_HALF + 0.03, 0]} visible={false}>
+            <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+              <ringGeometry args={[0.27, 0.35, 28]} />
+              <meshBasicMaterial
+                ref={sealMatRef}
+                color="#a78bfa"
+                transparent
+                opacity={0}
+                side={DoubleSide}
+                toneMapped={false}
+                depthWrite={false}
+              />
+            </mesh>
+            <mesh rotation={[-Math.PI / 2, 0, Math.PI / 4]} raycast={() => null}>
+              <planeGeometry args={[0.6, 0.07]} />
+              <meshBasicMaterial color="#a78bfa" transparent opacity={0.85} side={DoubleSide} toneMapped={false} depthWrite={false} />
+            </mesh>
+          </group>
+        )}
+
+        {/* Volatile armed explosive fiery hazard reticle */}
+        {volatile && !disabled && (
+          <mesh
+            ref={volatileRingRef}
+            position={[0, CUBE_HALF + 0.022, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            raycast={() => null}
+          >
+            <ringGeometry args={[0.37, 0.44, 8]} />
+            <meshBasicMaterial
+              color="#fb923c"
+              transparent
+              opacity={0.85}
+              side={DoubleSide}
+              toneMapped={false}
+              depthWrite={false}
+            />
+          </mesh>
+        )}
+
+        {/* Translucent ice cube shell */}
+        {frozen && (
+          <mesh geometry={shellGeo} raycast={() => null}>
+            <meshStandardMaterial
+              ref={iceMat}
+              color="#a8ecff"
+              emissive="#2aa5d8"
+              emissiveIntensity={0.35}
+              roughness={0.08}
+              metalness={0.1}
+              transparent
+              opacity={0.55}
+            />
+          </mesh>
+        )}
+
+        {/* Matte petrified stone shell */}
+        {stone && (
+          <mesh geometry={shellGeo} castShadow raycast={() => null}>
+            <meshStandardMaterial
+              color="#8d8a86"
+              roughness={0.95}
+              metalness={0}
+              transparent
+              opacity={0.94}
+            />
+          </mesh>
+        )}
+
+        {/* Glossy obsidian ink splat */}
+        {inked && (
+          <mesh
+            ref={inkRef}
+            position={[0, CUBE_HALF + 0.012, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            raycast={() => null}
+          >
+            <planeGeometry args={[CUBE * 1.02, CUBE * 1.02]} />
+            <meshStandardMaterial
+              map={inkTex}
+              transparent
+              roughness={0.15}
+              metalness={0.2}
+              depthWrite={false}
+            />
+          </mesh>
+        )}
+      </group>
+
+      {/* Blasted empty crater glowing countdown ring inside dark tray well (5s until sky-drop!) */}
+      <group ref={craterGroupRef} position={[bx, 0.035, bz]} visible={false}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+          <circleGeometry args={[0.38, 20]} />
+          <meshBasicMaterial color="#110b08" transparent opacity={0.82} />
+        </mesh>
+        <mesh ref={craterRingRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]} raycast={() => null}>
+          <ringGeometry args={[0.28, 0.37, 8]} />
+          <meshBasicMaterial
+            ref={craterFillMatRef}
+            color="#f97316"
+            transparent
+            opacity={0.75}
+            side={DoubleSide}
+            toneMapped={false}
+          />
+        </mesh>
+      </group>
+
+      {/* Local 3D explosion debris shards & blast ring when this cube detonates */}
+      <group ref={explosionGroupRef} position={[bx, 0, bz]} visible={false}>
+        {SHARD_DIRS.map((_, i) => (
+          <mesh
+            key={i}
+            ref={(el) => {
+              shardRefs.current[i] = el;
+            }}
+            raycast={() => null}
+          >
+            <boxGeometry args={[1, 1, 1]} />
+            <meshBasicMaterial
+              color={i % 2 === 0 ? "#fb923c" : "#fde047"}
+              toneMapped={false}
+            />
+          </mesh>
+        ))}
+        <mesh
+          ref={blastRingRef}
+          position={[0, 0.14, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          raycast={() => null}
+        >
+          <ringGeometry args={[0.35, 0.56, 20]} />
+          <meshBasicMaterial
+            ref={blastRingMatRef}
+            color="#f97316"
+            transparent
+            opacity={0}
+            side={DoubleSide}
+            toneMapped={false}
+          />
+        </mesh>
+      </group>
+
+      {/* Sky-drop landing impact ring */}
+      <mesh
+        ref={landRingRef}
+        position={[bx, 0.08, bz]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        visible={false}
+        raycast={() => null}
+      >
+        <ringGeometry args={[0.36, 0.5, 20]} />
+        <meshBasicMaterial
+          ref={landRingMatRef}
+          color="#fcd34d"
+          transparent
+          opacity={0}
+          side={DoubleSide}
+          toneMapped={false}
+        />
+      </mesh>
+
+      {/* Flat invisible pick plane so diagonal swipes never snag neighboring cube sides */}
+      <mesh
+        ref={pickRef}
+        position={[bx, REST_Y + CUBE_HALF + 0.02, bz]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          onPointerStartCube(idx);
+        }}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          onPointerEnterCube(idx);
+        }}
+      >
+        <planeGeometry args={[PITCH * 0.8, PITCH * 0.8]} />
+        <meshBasicMaterial
+          transparent
+          opacity={0}
+          depthWrite={false}
+          colorWrite={false}
+        />
+      </mesh>
+    </>
+  );
+}
+
+export const LetterCube = memo(LetterCubeImpl);
