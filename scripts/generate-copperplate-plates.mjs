@@ -352,9 +352,12 @@ const paintedIds = [];
 let svgGenerated = 0;
 
 for (const card of CARD_CATALOG) {
-  const jpgPath = path.join(OUT_DIR, `${card.id}.jpg`);
+  // A card counts as painted once it has a full painting (.webp today, .jpg in older checkouts)
+  const painted = ["webp", "jpg"].some((ext) =>
+    fs.existsSync(path.join(OUT_DIR, `${card.id}.${ext}`))
+  );
   const svgPath = path.join(OUT_DIR, `${card.id}.svg`);
-  if (fs.existsSync(jpgPath)) {
+  if (painted) {
     paintedIds.push(card.id);
     if (fs.existsSync(svgPath)) fs.unlinkSync(svgPath);
   } else {
@@ -363,18 +366,25 @@ for (const card of CARD_CATALOG) {
   }
 }
 
-const manifestSource = `// Auto-generated manifest of cards with full Nano Banana gouache paintings (.jpg).
+const manifestSource = `// Auto-generated manifest of cards with full Nano Banana gouache paintings (.webp).
 // All other cards render bespoke cold-press copperplate engraving plates (.svg) until painted.
 export const PAINTED_CARD_IDS = new Set<string>(${JSON.stringify(paintedIds)});
 
 export function getCardArtUrl(cardId: string): string {
   return PAINTED_CARD_IDS.has(cardId)
-    ? \`/cards/\${cardId}.jpg\`
+    ? \`/cards/\${cardId}.webp\`
+    : \`/cards/\${cardId}.svg\`;
+}
+
+/** 256px copy for the small cards in the spellbook, so a whole page decodes instantly. */
+export function getCardThumbUrl(cardId: string): string {
+  return PAINTED_CARD_IDS.has(cardId)
+    ? \`/cards/thumb/\${cardId}.webp\`
     : \`/cards/\${cardId}.svg\`;
 }
 `;
 
 fs.writeFileSync(PAINTED_MANIFEST, manifestSource, "utf8");
 console.log(
-  `Artwork manifest updated: ${paintedIds.length} Nano Banana paintings (.jpg) + ${svgGenerated} bespoke copperplate plates (.svg) = ${paintedIds.length + svgGenerated}/100 total.`
+  `Artwork manifest updated: ${paintedIds.length} paintings (.webp) + ${svgGenerated} bespoke copperplate plates (.svg) = ${paintedIds.length + svgGenerated}/${CARD_CATALOG.length} total.`
 );
