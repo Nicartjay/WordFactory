@@ -107,7 +107,7 @@ export function WinnerVictoryIntro({
         className="relative flex w-full max-w-5xl flex-col items-center gap-3"
       >
         {/* Top Champion Banner */}
-        <div className="flex items-center gap-2 rounded-full border border-[#e3b95d]/55 bg-[#24160e]/85 px-4 py-1 text-[11px] font-extrabold uppercase tracking-[0.24em] text-[#fce09b] shadow-[0_6px_22px_rgba(0,0,0,0.55)]">
+        <div className="flex items-center gap-2 rounded-lg border border-[#e3b95d]/55 bg-[#24160e]/85 px-4 py-1 text-[11px] font-extrabold uppercase tracking-[0.24em] text-[#fce09b] shadow-[0_6px_22px_rgba(0,0,0,0.55)]">
           <Trophy className="h-3.5 w-3.5 text-[#f6c453]" />
           {isLocalWinner ? "Victory — Champion Crowned" : "Match Champion Crowned"}
         </div>
