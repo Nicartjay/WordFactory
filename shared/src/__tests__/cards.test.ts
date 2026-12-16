@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { CARD_CATALOG, CARD_MAP, drawRandomCardDefinition } from "../index.js";
 
-describe("100 Yu-Gi-Oh Magic Card Catalog", () => {
-  it("contains exactly 100 unique cards numbered 001 to 100 with unique names", () => {
-    expect(CARD_CATALOG.length).toBe(100);
-    expect(CARD_MAP.size).toBe(100);
+describe("200 Yu-Gi-Oh Magic Card Catalog", () => {
+  it("contains exactly 200 unique cards numbered 001 to 200 with unique names", () => {
+    expect(CARD_CATALOG.length).toBe(200);
+    expect(CARD_MAP.size).toBe(200);
 
     const names = new Set<string>();
-    for (let i = 1; i <= 100; i++) {
+    for (let i = 1; i <= 200; i++) {
       const expectedId = String(i).padStart(3, "0");
       const card = CARD_MAP.get(expectedId);
       expect(card, `Missing card ${expectedId}`).toBeDefined();

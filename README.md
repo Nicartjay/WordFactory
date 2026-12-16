@@ -8,14 +8,15 @@ A real-time multiplayer word battle in a 3D tray of lettered dice. Swipe words, 
 
 - A 5x5 tray of cubes. Swipe a path of touching cubes to spell a word.
 - Every word you forge draws a spell card, and it casts itself the moment you get it, so matches turn chaotic fast.
-- 100 cards: spells, curses, quick-plays, traps and table-wide relics. Some freeze, ink or seal your cubes (No Vowel Start locks every vowel); others flip, mirror or spin the tray.
+- 200 cards: spells, curses, quick-plays, traps and table-wide relics. Some freeze, ink or seal your cubes (No Vowel Start locks every vowel); others flip, mirror or spin the tray. The last 100 are chaos relics that never touch a score: they shuffle, rotate, sort or rewrite every tray (one spells the caster's name over the whole board), grow it to 10x10 or shrink it to 2x2, and bend the picture itself with filters, wobbles and dancing cubes.
+- Three game modes: Magic (every spell), Board Chaos (only spells that warp the board, so no spell can add, steal, drain or multiply a point) and Classic (no spells).
 - Duel two AI wizards, practise alone, or host a room for up to 8 players.
 
 ![A match](docs/screenshots/match.jpg)
 
 ## The Grimoire
 
-All 100 cards live in a leather spellbook you can open from the lobby: hardbound cover, turnable pages, paper index tabs and card search. Opening it runs its own page-storm transition.
+All 200 cards live in a leather spellbook you can open from the lobby: hardbound cover, turnable pages, paper index tabs and card search. Opening it runs its own page-storm transition.
 
 | Spellbook | Page storm |
 | --- | --- |

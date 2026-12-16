@@ -4,13 +4,21 @@ import { Canvas, useThree } from "@react-three/fiber";
 import { Environment, Lightformer } from "@react-three/drei";
 import { areTilesConnected, isTileLocked, VOWELS } from "@wordfactory/shared";
 import { useGameStore } from "../../store/gameStore";
-import { FactoryTray } from "./FactoryTray";
-import { LetterCube } from "./LetterCube";
+import { FactoryTray, type TrayFx } from "./FactoryTray";
+import { LetterCube, type CubeFx } from "./LetterCube";
 import { WordPathBeam } from "./WordPathBeam";
 import { SpellVFX } from "./SpellVFX";
 import { BoardSpellVFX } from "./BoardSpellVFX";
 import { Atmosphere } from "./Atmosphere";
-import { FOV, fitCamera, type PathTone } from "./constants";
+import {
+  BASE_SIZE,
+  FOV,
+  cellScale,
+  fitCamera,
+  setActiveTraySize,
+  traySide,
+  type PathTone,
+} from "./constants";
 import { isJoltBurst } from "./vfxHostility";
 import { markArenaReady } from "../transition/arenaReady";
 import { soundEngine } from "../../audio/soundEngine";
@@ -162,6 +170,48 @@ function SceneContents() {
 
   const board = privateState?.board ?? [];
   const shuffleSeq = privateState?.shuffleSeq ?? 0;
+
+  // A chaos relic can make the tray anything from 2x2 to 10x10. The frame stays the same size and the cubes
+  // shrink or swell to fill it, so the camera never has to move.
+  const size = board.length > 0 ? traySide(board.length) : BASE_SIZE;
+  setActiveTraySize(size);
+  const lastSize = useRef(size);
+  const entrance = lastSize.current !== size;
+  useEffect(() => {
+    lastSize.current = size;
+  }, [size]);
+  const sizeRef = useRef(size);
+  useEffect(() => {
+    if (sizeRef.current !== size && room?.phase === "PLAYING") soundEngine.playTrayResize(size > sizeRef.current);
+    sizeRef.current = size;
+  }, [size, room?.phase]);
+
+  const trayFx: TrayFx = {
+    tipsy: hasEffect("TIPSY_TRAY"),
+    seas: hasEffect("ROLLING_SEAS"),
+    pulse: hasEffect("TRAY_PULSE"),
+    trampoline: hasEffect("TRAMPOLINE"),
+    mirrorY: hasEffect("MIRROR_Y"),
+    lean: hasEffect("TRAY_LEAN"),
+    rumble: hasEffect("TRAY_RUMBLE"),
+  };
+  const cubeFx: CubeFx = hasEffect("JELLY_CUBES")
+    ? "JELLY"
+    : hasEffect("DISCO_CUBES")
+    ? "DISCO"
+    : hasEffect("CHUBBY_CUBES")
+    ? "CHUBBY"
+    : hasEffect("CUBES_TINY")
+    ? "TINY"
+    : hasEffect("CUBE_WAVE")
+    ? "WAVE"
+    : hasEffect("CUBE_SPIN")
+    ? "SPIN"
+    : hasEffect("CUBES_DUCK")
+    ? "DUCK"
+    : hasEffect("CUBES_ROCK")
+    ? "ROCK"
+    : null;
   const oracleHintPath = privateState?.oracleHintPath ?? null;
 
   // Determine lit path & tone (prefix gold / valid emerald / oracle cyan)
@@ -278,21 +328,48 @@ function SceneContents() {
         gyroSpin={gyroSpin}
         carousel90={carousel90}
         quakeTriggerSeq={quakeSeq}
+        size={size}
+        fx={trayFx}
       >
-        {board.map((tile) => (
-          <LetterCube
-            key={tile.index}
-            tile={tile}
-            litIndex={litMap.get(tile.index) ?? -1}
-            tone={litTone}
-            shuffleSeq={tumbleKey}
-            rattling={room?.phase === "COUNTDOWN"}
-            zeroGravityUntil={zeroGravityUntil}
-            sealVowelsUntil={sealVowelsUntil}
-            onPointerStartCube={handlePointerStartCube}
-            onPointerEnterCube={handlePointerEnterCube}
-          />
-        ))}
+        {/* The cube layer: every cube, pad and beam inside is laid out for a 1-unit pitch and scaled to fit */}
+        <group scale={cellScale(size)}>
+          {board.map((tile) => (
+            <LetterCube
+              key={`${size}-${tile.index}`}
+              tile={tile}
+              size={size}
+              entrance={entrance}
+              cubeFx={cubeFx}
+              litIndex={litMap.get(tile.index) ?? -1}
+              tone={litTone}
+              shuffleSeq={tumbleKey}
+              rattling={room?.phase === "COUNTDOWN"}
+              zeroGravityUntil={zeroGravityUntil}
+              sealVowelsUntil={sealVowelsUntil}
+              onPointerStartCube={handlePointerStartCube}
+              onPointerEnterCube={handlePointerEnterCube}
+            />
+          ))}
+
+          {/* Glowing Catmull-Rom 3D spline ribbon + rotating rune pads */}
+          {litPath.length > 0 && (
+            <WordPathBeam
+              path={litPath}
+              size={size}
+              tone={litTone}
+              zeroGravityUntil={zeroGravityUntil}
+            />
+          )}
+          {litTone !== "oracle" && oracleHintPath && oracleHintPath.length > 1 && (
+            <WordPathBeam
+              path={oracleHintPath}
+              size={size}
+              tone="oracle"
+              faint
+              zeroGravityUntil={zeroGravityUntil}
+            />
+          )}
+        </group>
 
         {/* What the spells working on you are doing to the board: an aura around the felt and the five-letter gems */}
         <BoardAura effects={boardEffects} />
@@ -301,22 +378,6 @@ function SceneContents() {
         {/* Signature spell geometry (bolts, meteors, blasts...) rides the tray so it lands on the right cubes */}
         <BoardSpellVFX vfxBursts={vfxBursts} />
 
-        {/* Glowing Catmull-Rom 3D spline ribbon + rotating rune pads */}
-        {litPath.length > 0 && (
-          <WordPathBeam
-            path={litPath}
-            tone={litTone}
-            zeroGravityUntil={zeroGravityUntil}
-          />
-        )}
-        {litTone !== "oracle" && oracleHintPath && oracleHintPath.length > 1 && (
-          <WordPathBeam
-            path={oracleHintPath}
-            tone="oracle"
-            faint
-            zeroGravityUntil={zeroGravityUntil}
-          />
-        )}
       </FactoryTray>
 
       <SpellVFX

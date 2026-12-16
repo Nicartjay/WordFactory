@@ -26,6 +26,7 @@ export function WordInputBar({
   const rotateTray90 = useGameStore((s) => s.rotateTray90);
 
   const me = room?.players.find((p) => p.id === playerId);
+  const isClassic = room?.config.ruleset === "CLASSIC";
   const surgeMeter = me?.surgeMeter ?? 0;
   const minLen = me?.activeEffects.some(
     (e) => e.type === "ALLOW_TWO_LETTER" && e.expiresAt > Date.now()
@@ -79,19 +80,21 @@ export function WordInputBar({
         </div>
       )}
 
-      {/* Combo Distraction Surge Progress Bar */}
-      <div className="w-full h-1.5 bg-[#120b06]/80 ring-1 ring-[#c9a25a]/30 rounded-sm overflow-hidden mb-1">
-        <div
-          className="h-full transition-all duration-300 rounded-sm"
-          style={{
-            width: `${Math.min(100, surgeMeter)}%`,
-            background:
-              surgeMeter >= 75
-                ? "linear-gradient(90deg, #F59E0B, #EF4444)"
-                : "linear-gradient(90deg, #10B981, #F59E0B)",
-          }}
-        />
-      </div>
+      {/* Combo Distraction Surge Progress Bar (Magic mode only) */}
+      {!isClassic && (
+        <div className="w-full h-1.5 bg-[#120b06]/80 ring-1 ring-[#c9a25a]/30 rounded-sm overflow-hidden mb-1">
+          <div
+            className="h-full transition-all duration-300 rounded-sm"
+            style={{
+              width: `${Math.min(100, surgeMeter)}%`,
+              background:
+                surgeMeter >= 75
+                  ? "linear-gradient(90deg, #F59E0B, #EF4444)"
+                  : "linear-gradient(90deg, #10B981, #F59E0B)",
+            }}
+          />
+        </div>
+      )}
 
       {/* Main Typable Word Bar */}
       <form

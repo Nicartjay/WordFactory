@@ -303,7 +303,7 @@ function buildCoverTexture(
   };
   text("ARCANE", W / 2, plY + plH * 0.27, W * 0.034, "#2a1b12", W * 0.007);
   text("GRIMOIRE", W / 2, plY + plH * 0.54, W * 0.045, "#2a1b12", W * 0.006);
-  text("100 DUEL CARDS", W / 2, plY + plH * 0.82, W * 0.017, "#2a1b12", W * 0.005, 700);
+  text("200 DUEL CARDS", W / 2, plY + plH * 0.82, W * 0.017, "#2a1b12", W * 0.005, 700);
   text("MADE BY", W / 2, H * 0.842, W * 0.0165, "rgba(233,200,117,0.82)", W * 0.0105, 700);
   text("NICART JAY DAVID", W / 2, H * 0.874, W * 0.03, "#e9c875", W * 0.0055);
   const t = new CanvasTexture(c);

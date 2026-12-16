@@ -26,7 +26,7 @@ import { GRIMOIRE_BOTTOM, GRIMOIRE_TOP, grimoireBox } from "./grimoireLayout";
 import { pageTransition } from "../transition/pageTransition";
 
 /**
- * The Arcane Grimoire: all 100 duel cards in a real-feeling leather spellbook.
+ * The Arcane Grimoire: every duel card (200 of them) in a real-feeling leather spellbook.
  *
  * It follows the Google AI Studio "Wrapped" passport: a closed cover on a dappled
  * desk that opens on click, paper leaves hinged at the spine that swing through
@@ -249,7 +249,7 @@ function ColophonPage({ number }: { number: number }) {
       <p className="mt-1 text-[14px] tracking-[0.3em] text-[#8a6a3a]" style={{ fontFamily: '"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif' }}>ニカート</p>
       <div className="mt-5 h-px w-16 bg-[#b8964f]" />
       <p className="mt-5 max-w-[16rem] text-[12px] italic leading-relaxed text-[#6a5238]">
-        One hundred duel cards for the Arcane Word Factory. Every spell, curse, trap and relic in this book can turn a match.
+        {CARD_CATALOG.length} duel cards for the Arcane Word Factory. Every spell, curse, trap and relic in this book can turn a match, and the last hundred bend the board itself.
       </p>
       <p className="mt-6 font-display text-[10px] font-bold uppercase tracking-[0.3em] text-[#8a6a3a]">Arcane Word Factory</p>
       <footer className="absolute inset-x-[34px] bottom-3 flex items-center justify-between font-display text-[10px] font-bold tracking-widest text-[#8a6a3a]">
@@ -416,7 +416,7 @@ function CardDetail({ card, w, h, onClose }: { card: CardDefinition; w: number; 
                 <div className="min-w-0">
                   <h3 className="truncate font-display text-lg font-extrabold leading-tight">{card.name}</h3>
                   <div className="font-mono-num text-[11px] tracking-wider text-[#e9c875]">
-                    CARD #{card.id} OF 100
+                    CARD #{card.id} OF {CARD_CATALOG.length}
                   </div>
                 </div>
               </div>

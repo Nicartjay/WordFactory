@@ -673,6 +673,40 @@ class SoundEngine {
     this.tone(ctx, t, 0.8, { type: "sine", freq: 392, freqEnd: 784, peak: 0.06, attack: 0.1 });
   }
 
+  /**
+   * A chaos relic resized the tray. Growing sounds like a rising whoosh with a rattle of cubes; shrinking is a
+   * falling squeeze that ends in a tiny clack.
+   */
+  playTrayResize(grow: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    if (grow) {
+      this.tone(ctx, t, 0.55, { type: "sawtooth", freq: 140, freqEnd: 720, peak: 0.07, attack: 0.04 });
+      this.tone(ctx, t + 0.05, 0.5, { type: "sine", freq: 220, freqEnd: 880, peak: 0.1, attack: 0.03 });
+      this.noiseBurst(ctx, t, 0.5, { type: "bandpass", freq: 600, freqEnd: 4200, q: 1.2, peak: 0.11, attack: 0.05 });
+      for (let i = 0; i < 6; i++) {
+        this.tone(ctx, t + 0.25 + i * 0.05, 0.06, { type: "square", freq: 300 + i * 90, peak: 0.04, attack: 0.002 });
+      }
+    } else {
+      this.tone(ctx, t, 0.5, { type: "sawtooth", freq: 760, freqEnd: 120, peak: 0.07, attack: 0.02 });
+      this.tone(ctx, t + 0.03, 0.45, { type: "sine", freq: 900, freqEnd: 150, peak: 0.1, attack: 0.02 });
+      this.noiseBurst(ctx, t, 0.4, { type: "bandpass", freq: 4200, freqEnd: 500, q: 1.2, peak: 0.1, attack: 0.02 });
+      this.tone(ctx, t + 0.42, 0.1, { type: "triangle", freq: 1200, freqEnd: 600, peak: 0.08, attack: 0.002 });
+    }
+  }
+
+  /** A chaos relic reshuffled the letters: a quick riffle of ticks that climbs. */
+  playLetterRiffle() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    for (let i = 0; i < 9; i++) {
+      this.tone(ctx, t + i * 0.035, 0.045, { type: "square", freq: 320 + i * 55 + Math.random() * 40, peak: 0.035, attack: 0.002 });
+    }
+    this.noiseBurst(ctx, t, 0.3, { type: "bandpass", freq: 2600, q: 2, peak: 0.05, attack: 0.01 });
+  }
+
   /** No Vowel Start: a dull ward thud with a falling hum, as the vowels are sealed shut. */
   playWardSeal() {
     const ctx = this.ensureContext();
@@ -982,6 +1016,27 @@ class SoundEngine {
         attack: 0.001,
       });
     }
+  }
+
+  playChatMessage() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [659.25, 880]; // gentle E5 -> A5 wooden chime
+    notes.forEach((f, i) => {
+      const t = now + i * 0.055;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(f, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.055, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.16);
+    });
   }
 
   playCountdownTick(isGo = false) {

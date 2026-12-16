@@ -22,6 +22,7 @@ import { CardActivationBanner } from "./components/cards/CardActivationBanner";
 import { loadArena } from "./components/scene/loadArena";
 import { pageTransition } from "./components/transition/pageTransition";
 import { markArenaGone } from "./components/transition/arenaReady";
+import { hasHueRoll, screenFilterFor } from "./screenFilter";
 
 /** Mounts the dice wall a moment after the first paint, when the browser is idle. */
 function DiceWallHost() {
@@ -46,6 +47,7 @@ export default function App() {
   const viewport = useVisualViewport();
   const initSocket = useGameStore((s) => s.initSocket);
   const room = useGameStore((s) => s.room);
+  const playerId = useGameStore((s) => s.playerId);
   const results = useGameStore((s) => s.results);
   const setTypedWord = useGameStore((s) => s.setTypedWord);
   const submitCurrentWord = useGameStore((s) => s.submitCurrentWord);
@@ -95,10 +97,11 @@ export default function App() {
   }, [room?.phase, setTypedWord, submitCurrentWord]);
 
   const inArena =
-    room &&
+    room !== null &&
     (room.phase === "COUNTDOWN" ||
       room.phase === "PLAYING" ||
-      room.phase === "FINISHED");
+      room.phase === "FINISHED" ||
+      Boolean(results));
   const screen = !room ? "title" : inArena ? "arena" : "lobby";
   const phase = room?.phase;
 
@@ -110,8 +113,18 @@ export default function App() {
     pageTransition.settle({ waitForArena: screen === "arena" });
   }, [screen, phase]);
 
+  // Screen-wide looks from the chaos relics (Photo Negative #150, Film Noir #175, Rainbow Roll #197 ...):
+  // the whole arena is filtered while the relic lasts. Several can stack, so they join into one filter.
+  const myEffects = room?.players.find((p) => p.id === playerId)?.activeEffects ?? [];
+  const nowMs = Date.now();
+  const screenFilter = screenFilterFor(myEffects, nowMs);
+  const hueRoll = hasHueRoll(myEffects, nowMs);
+
   const arenaView = (
-    <div className="relative flex flex-col w-full h-full overflow-hidden arcane-table-bg">
+    <div
+      className={`relative flex flex-col w-full h-full overflow-hidden arcane-table-bg${hueRoll ? " awf-hue-roll" : ""}`}
+      style={{ filter: screenFilter, transition: "filter 300ms ease" }}
+    >
       {/* Dramatic Yu-Gi-Oh Card / Trap Activation Banner */}
       <CardActivationBanner />
 

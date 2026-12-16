@@ -1,17 +1,36 @@
 import { randomUUID } from "./ids.js";
 import {
+  applyBoardOp,
+  boardSize,
   CARD_CATALOG,
   CARD_MAP,
+  changedTiles,
+  clearLetterRewrite,
+  DEFAULT_BOARD_SIZE,
   drawRandomCardDefinition,
   FACTORY_DICE_5X5,
   generateBoard,
+  isBoardOnlyRuleset,
   HARSH_CONSONANTS,
+  harshLetter,
+  lettersOnly,
+  mirrorCopyPick,
+  nextLetter,
   isTileLocked,
+  MAX_BOARD_SIZE,
+  MIN_BOARD_SIZE,
+  minVowelsFor,
+  randomConsonant,
+  randomVowel,
+  repeatText,
+  resizeBoard,
+  rewriteLetters,
   scrambleBoardTiles,
   shuffleArray,
   solveBoardWords,
   VOWELS,
   type ActiveStatusEffect,
+  type ChaosBoardOp,
   type BattleEvent,
   type BoardTile,
   type CardDefinition,
@@ -50,10 +69,11 @@ export function rerollTileLetter(player: ServerPlayer, tile: BoardTile, rng: () 
   const die = FACTORY_DICE_5X5[tile.index % FACTORY_DICE_5X5.length];
   const vowelCount = player.board.filter((t) => (VOWELS as readonly string[]).includes(t.letter)).length;
   tile.letter =
-    vowelCount < 6
+    vowelCount < minVowelsFor(player.board.length)
       ? VOWELS[Math.floor(rng() * VOWELS.length)]
       : die[Math.floor(rng() * die.length)];
   tile.skyDropSeq = (tile.skyDropSeq ?? 0) + 1;
+  clearLetterRewrite(tile); // a cube that was re-rolled is simply new: it must not snap back to an older letter
 }
 
 /** Strips a temporary special (card-made Cursed cube) so no stale expiry timer lingers on the tile. */
@@ -89,7 +109,9 @@ export function createCardInstance(
 export function giveCardToPlayer(
   player: ServerPlayer,
   cardDef: CardDefinition,
-  now = Date.now()
+  now = Date.now(),
+  /** Board Chaos never pays points: a full hand just swallows the card */
+  scoreFree = false
 ): { added: CardInstance | null; handFullBonus: number } {
   if (player.hand.length < MAX_HAND_SIZE) {
     const inst = createCardInstance(cardDef.id, now);
@@ -112,10 +134,11 @@ export function giveCardToPlayer(
     if (lowestRarity < 5) {
       const inst = createCardInstance(cardDef.id, now);
       player.hand[lowestIdx] = inst;
-      return { added: inst, handFullBonus: 10 };
+      return { added: inst, handFullBonus: scoreFree ? 0 : 10 };
     }
   }
 
+  if (scoreFree) return { added: null, handFullBonus: 0 };
   player.score += 15;
   return { added: null, handFullBonus: 15 };
 }
@@ -463,7 +486,7 @@ function handleDefensiveTrap(
       defender.armedTrap = null;
       defender.stats.trapsTriggered += 1;
       defender.stats.spellsBlocked += 1;
-      giveCardToPlayer(defender, incomingCard, now);
+      giveCardToPlayer(defender, incomingCard, now, isBoardOnlyRuleset(room.config.ruleset));
       hooks.emitEvent({
         id: randomUUID().slice(0, 10),
         type: "TRAP_TRIGGERED",
@@ -581,7 +604,7 @@ function handleDefensiveTrap(
 }
 
 /**
- * Executes any of the 100 Magic Cards deterministically on `room`.
+ * Executes any of the 150 Magic Cards deterministically on `room`.
  */
 export function executeCardEffect(
   room: ServerRoom,
@@ -597,6 +620,8 @@ export function executeCardEffect(
     .map((id) => room.players.get(id))
     .filter((p): p is ServerPlayer => Boolean(p));
   const hasOpponents = allPlayers.length > 1;
+  // Board Chaos: spells only ever reshape trays, so every card drawn comes from the score-free pool
+  const boardOnly = isBoardOnlyRuleset(room.config.ruleset);
 
   // Chaos cards (randomTarget) pick any rival at random; everything else hunts the leader unless told otherwise
   const resolveT = (): ServerPlayer | undefined => {
@@ -639,9 +664,10 @@ export function executeCardEffect(
               wordLength: 5,
               combo: foe.combo,
               hasOpponents,
+              boardOnly,
               rng,
             });
-            giveCardToPlayer(foe, drawn, now);
+            giveCardToPlayer(foe, drawn, now, boardOnly);
           }
           hooks.emitEvent({
             id: randomUUID().slice(0, 10),
@@ -804,7 +830,9 @@ export function executeCardEffect(
       case "SELF_REROLL_BOARD": {
         caster.board = generateBoard(
           Math.floor(rng() * 1_000_000_000),
-          room.config.chaosLevel
+          room.config.chaosLevel,
+          room.config.ruleset,
+          boardSize(caster.board)
         );
         caster.shuffleSeq += 1;
         refreshHints(caster, now);
@@ -897,9 +925,10 @@ export function executeCardEffect(
             combo: caster.combo,
             minRarity,
             hasOpponents,
+            boardOnly,
             rng,
           });
-          giveCardToPlayer(caster, def, now);
+          giveCardToPlayer(caster, def, now, boardOnly);
         }
         emitCast(hooks, caster, [caster.id], card, `${caster.name} activated ${card.name}!`, `Drew ${count} fresh magic cards, cast at once!`, now);
         break;
@@ -940,9 +969,10 @@ export function executeCardEffect(
         const mythic = drawRandomCardDefinition({
           minRarity: 5,
           hasOpponents,
+          boardOnly,
           rng,
         });
-        giveCardToPlayer(caster, mythic, now);
+        giveCardToPlayer(caster, mythic, now, boardOnly);
         emitCast(hooks, caster, [caster.id], card, `${caster.name} completed the Grand Ritual!`, `Summoned a top-tier card + 35 pts!`, now);
         break;
       }
@@ -997,9 +1027,10 @@ export function executeCardEffect(
             wordLength: 4,
             combo: caster.combo,
             hasOpponents,
+            boardOnly,
             rng,
           });
-          giveCardToPlayer(caster, def, now);
+          giveCardToPlayer(caster, def, now, boardOnly);
         }
         emitCast(hooks, caster, [caster.id], card, `${caster.name} re-rolled ${plain.length} cubes & drew ${draw} card!`, card.description, now, plain.map((t) => t.index));
         break;
@@ -1017,15 +1048,17 @@ export function executeCardEffect(
           wordLength: 4,
           combo: caster.combo,
           hasOpponents,
+          boardOnly,
           rng,
         });
-        giveCardToPlayer(caster, def, now);
+        giveCardToPlayer(caster, def, now, boardOnly);
         emitCast(hooks, caster, [caster.id], card, `${caster.name} pulsed a Shield & drew 1 card!`, card.description, now);
         break;
       }
 
       case "CENTER_WILD": {
-        const center = caster.board[12];
+        const centerSize = boardSize(caster.board);
+        const center = caster.board[Math.floor(centerSize / 2) * centerSize + Math.floor(centerSize / 2)];
         if (center) {
           center.special = "WILD";
           clearTempSpecial(center);
@@ -1096,8 +1129,8 @@ export function executeCardEffect(
           emitCast(hooks, caster, [caster.id], card, `HEADS! ${caster.name} won +80 pts!`, "Lucky Coin landed gold side up!", now);
         } else {
           for (let i = 0; i < 2; i++) {
-            const def = drawRandomCardDefinition({ minRarity: 2, hasOpponents, rng });
-            giveCardToPlayer(caster, def, now);
+            const def = drawRandomCardDefinition({ minRarity: 2, hasOpponents, boardOnly, rng });
+            giveCardToPlayer(caster, def, now, boardOnly);
           }
           emitCast(hooks, caster, [caster.id], card, `TAILS! ${caster.name} drew 2 better cards!`, "Lucky Coin dealt arcane fortune!", now);
         }
@@ -1141,7 +1174,16 @@ export function executeCardEffect(
         const durationMs = Number(card.params.durationMs ?? 5500);
         const hit: number[] = [];
         if (!hasActiveStatus(target, "GRACE_SHIELD", now)) {
-          const cross = [7, 11, 12, 13, 17];
+          // The plus shape around the middle cube, whatever size the tray is right now
+          const n = boardSize(target.board);
+          const mid = Math.floor(n / 2);
+          const cross = [
+            (mid - 1) * n + mid,
+            mid * n + (mid - 1),
+            mid * n + mid,
+            mid * n + (mid + 1),
+            (mid + 1) * n + mid,
+          ].filter((i) => i >= 0 && i < target.board.length && Math.abs(Math.floor(i / n) - mid) <= 1 && (i % n) >= mid - 1 && (i % n) <= mid + 1);
           let locked = target.board.filter(
             (t) =>
               t.status &&
@@ -1598,7 +1640,7 @@ export function executeCardEffect(
         const volatileCount = Number(card.params.volatileCount ?? 3);
         const durationMs = Number(card.params.durationMs ?? 12000);
         for (const p of allPlayers) {
-          p.board = generateBoard(newSeed, room.config.chaosLevel);
+          p.board = generateBoard(newSeed, room.config.chaosLevel, room.config.ruleset, boardSize(p.board));
           applyTileStatuses(p, "VOLATILE", volatileCount, durationMs, now, rng);
           p.shuffleSeq += 1;
           refreshHints(p, now);
@@ -1673,8 +1715,8 @@ export function executeCardEffect(
         const winner = allPlayers[Math.floor(rng() * allPlayers.length)];
         for (const p of allPlayers) {
           p.score += p.id === winner.id ? winnerPts : consolation;
-          const def = drawRandomCardDefinition({ hasOpponents, rng });
-          giveCardToPlayer(p, def, now);
+          const def = drawRandomCardDefinition({ hasOpponents, boardOnly, rng });
+          giveCardToPlayer(p, def, now, boardOnly);
         }
         emitCast(hooks, caster, allPlayers.map((p) => p.id), card, `GLOBAL LOTTERY! ${winner.name} drew the winning ticket (+${winnerPts} pts)!`, card.description, now);
         break;
@@ -1699,8 +1741,8 @@ export function executeCardEffect(
             t.special = highRunes[Math.floor(rng() * highRunes.length)];
             t.status = null;
           }
-          const ultra = drawRandomCardDefinition({ minRarity: 4, hasOpponents, rng });
-          giveCardToPlayer(p, ultra, now);
+          const ultra = drawRandomCardDefinition({ minRarity: 4, hasOpponents, boardOnly, rng });
+          giveCardToPlayer(p, ultra, now, boardOnly);
           addStatusEffect(p, {
             type: "DOUBLE_SCORE",
             label: "Supernova 2x",
@@ -1712,8 +1754,253 @@ export function executeCardEffect(
         break;
       }
 
+      // ==================== CHAOS RELICS (#101-#200): board changes and visual mayhem, never score ====================
+      case "CHAOS_BOARD_OP": {
+        const op = card.params.op as ChaosBoardOp;
+        const global = card.targetScope === "GLOBAL_ALL";
+        const hitIds: string[] = [];
+        let sampleTiles: number[] = [];
+        for (const p of global ? allPlayers : getOpponents(room, caster.id)) {
+          if (!global && interceptHostileSpell(room, caster, p, card, hooks, recursionDepth)) continue;
+          const before = p.board;
+          p.board = applyBoardOp(before, op, rng, {
+            count: card.params.count === undefined ? undefined : Number(card.params.count),
+          });
+          p.shuffleSeq += 1; // the whole tray tumbles so everyone watches the letters land
+          refreshHints(p, now);
+          if (sampleTiles.length === 0) sampleTiles = changedTiles(before, p.board);
+          hitIds.push(p.id);
+        }
+        if (!global && hitIds.length) caster.stats.cursesLanded += hitIds.length;
+        emitCast(
+          hooks,
+          caster,
+          global ? allPlayers.map((p) => p.id) : hitIds,
+          card,
+          global
+            ? `GLOBAL CHAOS! ${caster.name} cast ${card.name}!`
+            : `${caster.name} cast ${card.name} on ALL rivals!`,
+          card.description,
+          now,
+          sampleTiles
+        );
+        break;
+      }
+
+      case "CHAOS_NAME_BOARD": {
+        const mode = String(card.params.mode ?? "CASTER");
+        const durationMs = Number(card.params.durationMs ?? 8000);
+        const label = String(card.params.label ?? card.name);
+        const global = card.targetScope === "GLOBAL_ALL";
+        const seats = room.playerOrder
+          .map((id) => room.players.get(id))
+          .filter((p): p is ServerPlayer => Boolean(p));
+        const hitIds: string[] = [];
+        let sampleTiles: number[] = [];
+        for (const p of global ? allPlayers : getOpponents(room, caster.id)) {
+          if (!global && interceptHostileSpell(room, caster, p, card, hooks, recursionDepth)) continue;
+          let text = caster.name;
+          if (mode === "TEXT") text = String(card.params.text ?? caster.name);
+          else if (mode === "BACKWARDS") text = [...lettersOnly(caster.name)].reverse().join("");
+          else if (mode === "OWN") text = p.name;
+          else if (mode === "NEXT") {
+            const seat = seats.findIndex((q) => q.id === p.id);
+            text = seats[(seat + 1) % seats.length]?.name ?? p.name;
+          } else if (mode === "ALL") text = seats.map((q) => q.name).join("");
+          const changed = rewriteLetters(p.board, repeatText(text), now, durationMs);
+          addStatusEffect(p, { type: "LETTERS_REWRITTEN", label, isDebuff: true, expiresAt: now + durationMs });
+          refreshHints(p, now);
+          if (sampleTiles.length === 0) sampleTiles = changed;
+          hitIds.push(p.id);
+        }
+        if (!global && hitIds.length) caster.stats.cursesLanded += hitIds.length;
+        emitCast(
+          hooks,
+          caster,
+          global ? allPlayers.map((p) => p.id) : hitIds,
+          card,
+          global
+            ? `GLOBAL CHAOS! ${caster.name} cast ${card.name}!`
+            : `${caster.name} cast ${card.name} on ALL rivals!`,
+          card.description,
+          now,
+          sampleTiles
+        );
+        break;
+      }
+
+      case "CHAOS_RESIZE": {
+        const durationMs = Number(card.params.durationMs ?? 9000);
+        const stepMs = Number(card.params.stepMs ?? 0);
+        const sizes =
+          card.params.sizes !== undefined
+            ? String(card.params.sizes)
+                .split(",")
+                .map((n) => Number(n))
+                .filter((n) => Number.isFinite(n))
+            : [];
+        const global = card.targetScope === "GLOBAL_ALL";
+        const hitIds: string[] = [];
+        for (const p of global ? allPlayers : getOpponents(room, caster.id)) {
+          if (!global && interceptHostileSpell(room, caster, p, card, hooks, recursionDepth)) continue;
+          const current = boardSize(p.board);
+          let size = Number(card.params.size ?? 3);
+          if (sizes.length > 0) {
+            size = sizes[0];
+          } else if (card.params.size === "random") {
+            const options: number[] = [];
+            for (let n = MIN_BOARD_SIZE; n <= MAX_BOARD_SIZE; n++) {
+              if (n !== current && n !== DEFAULT_BOARD_SIZE) options.push(n);
+            }
+            size = options[Math.floor(rng() * options.length)];
+          }
+          size = Math.max(MIN_BOARD_SIZE, Math.min(MAX_BOARD_SIZE, Math.round(size)));
+          p.board = resizeBoard(p.board, size, rng);
+          p.shuffleSeq += 1;
+          addStatusEffect(p, {
+            type: "BOARD_RESIZED",
+            label: `${card.name} ${size}x${size}`,
+            isDebuff: true,
+            expiresAt: now + durationMs,
+            value: size,
+            sizes: sizes.length > 1 ? sizes : undefined,
+            step: 0,
+            stepMs: sizes.length > 1 && stepMs > 0 ? stepMs : undefined,
+            nextAt: sizes.length > 1 && stepMs > 0 ? now + stepMs : undefined,
+          });
+          refreshHints(p, now);
+          hooks.notifyClearInput(p.id, `${card.name} changed the size of your tray!`);
+          hitIds.push(p.id);
+        }
+        if (!global && hitIds.length) caster.stats.cursesLanded += hitIds.length;
+        emitCast(
+          hooks,
+          caster,
+          global ? allPlayers.map((p) => p.id) : hitIds,
+          card,
+          global
+            ? `GLOBAL CHAOS! ${caster.name} cast ${card.name}!`
+            : `${caster.name} cast ${card.name} on ALL rivals!`,
+          card.description,
+          now
+        );
+        break;
+      }
+
+      case "CHAOS_REWRITE": {
+        const kind = String(card.params.kind);
+        const ratio = Number(card.params.ratio ?? 0.5);
+        const durationMs = Number(card.params.durationMs ?? 7000);
+        const label = String(card.params.label ?? card.name);
+        const global = card.targetScope === "GLOBAL_ALL";
+        const hitIds: string[] = [];
+        let sampleTiles: number[] = [];
+        for (const p of global ? allPlayers : getOpponents(room, caster.id)) {
+          if (!global && interceptHostileSpell(room, caster, p, card, hooks, recursionDepth)) continue;
+          const chosen = new Map<number, string>();
+          const isVowelTile = (t: BoardTile) => (VOWELS as readonly string[]).includes(t.letter);
+          if (kind === "CONSONANT_STORM") {
+            const vowels = shuffleArray(p.board.filter(isVowelTile), rng);
+            const take = Math.ceil(vowels.length * ratio);
+            for (const t of vowels.slice(0, take)) chosen.set(t.index, randomConsonant(rng));
+          } else if (kind === "VOWEL_FLOOD") {
+            const consonants = shuffleArray(p.board.filter((t) => !isVowelTile(t)), rng);
+            const take = Math.ceil(consonants.length * ratio);
+            for (const t of consonants.slice(0, take)) chosen.set(t.index, randomVowel(rng));
+          } else if (kind === "CAESAR") {
+            for (const t of p.board) chosen.set(t.index, nextLetter(t.letter));
+          } else if (kind === "MIRROR_COPY") {
+            const pick = mirrorCopyPick(p.board);
+            p.board.forEach((t, i) => {
+              const letter = pick(t, i);
+              if (letter !== null) chosen.set(i, letter);
+            });
+          } else {
+            const take = Math.ceil(p.board.length * ratio);
+            const echo = card.params.letter !== undefined ? String(card.params.letter) : "AEIOSTRN"[Math.floor(rng() * 8)];
+            for (const t of shuffleArray(p.board, rng).slice(0, take)) {
+              chosen.set(t.index, kind === "HARSH_RAIN" ? harshLetter(rng) : echo);
+            }
+          }
+          const changed = rewriteLetters(p.board, (_t, i) => chosen.get(i) ?? null, now, durationMs);
+          addStatusEffect(p, { type: "LETTERS_REWRITTEN", label, isDebuff: true, expiresAt: now + durationMs });
+          refreshHints(p, now);
+          if (sampleTiles.length === 0) sampleTiles = changed;
+          hitIds.push(p.id);
+        }
+        if (!global && hitIds.length) caster.stats.cursesLanded += hitIds.length;
+        emitCast(
+          hooks,
+          caster,
+          hitIds,
+          card,
+          global ? `GLOBAL CHAOS! ${caster.name} cast ${card.name}!` : `${caster.name} cast ${card.name} on ALL rivals!`,
+          card.description,
+          now,
+          sampleTiles
+        );
+        break;
+      }
+
+      case "CHAOS_SPECIALS": {
+        const special = card.params.special as SpecialTileType;
+        const durationMs = Number(card.params.durationMs ?? 9000);
+        let count = Number(card.params.count ?? 6);
+        if (special === "PORTAL" && count % 2 === 1) count += 1; // portals come in linked pairs
+        let sampleTiles: number[] = [];
+        for (const p of allPlayers) {
+          const pool = shuffleArray(
+            p.board.filter((t) => t.special === "none" && !isTileLocked(t, now)),
+            rng
+          );
+          const picks = pool.slice(0, special === "PORTAL" ? Math.min(count, pool.length - (pool.length % 2)) : count);
+          for (const t of picks) {
+            t.special = special;
+            t.specialExpiresAt = now + durationMs;
+          }
+          refreshHints(p, now);
+          if (sampleTiles.length === 0) sampleTiles = picks.map((t) => t.index);
+        }
+        emitCast(hooks, caster, allPlayers.map((p) => p.id), card, `GLOBAL CHAOS! ${caster.name} cast ${card.name}!`, card.description, now, sampleTiles);
+        break;
+      }
+
+      case "CHAOS_STATUS": {
+        const status = card.params.status as PlayerStatusEffectType;
+        const durationMs = Number(card.params.durationMs ?? 9000);
+        const stepMs = card.params.stepMs !== undefined ? Number(card.params.stepMs) : undefined;
+        const label = String(card.params.label ?? card.name);
+        const global = card.targetScope === "GLOBAL_ALL";
+        const hitIds: string[] = [];
+        for (const p of global ? allPlayers : getOpponents(room, caster.id)) {
+          if (!global && interceptHostileSpell(room, caster, p, card, hooks, recursionDepth)) continue;
+          addStatusEffect(p, {
+            type: status,
+            label,
+            isDebuff: true,
+            expiresAt: now + durationMs,
+            stepMs,
+            nextAt: stepMs ? now + stepMs : undefined,
+          });
+          hitIds.push(p.id);
+        }
+        if (!global && hitIds.length) caster.stats.cursesLanded += hitIds.length;
+        emitCast(
+          hooks,
+          caster,
+          global ? allPlayers.map((p) => p.id) : hitIds,
+          card,
+          global
+            ? `GLOBAL CHAOS! ${caster.name} cast ${card.name}!`
+            : `${caster.name} cast ${card.name} on ALL rivals!`,
+          card.description,
+          now
+        );
+        break;
+      }
+
       default: {
-        // Safety fallback (never hit: the 100-card unit test fails on any SYSTEM event)
+        // Safety fallback (never hit: the all-cards unit test fails on any SYSTEM event)
         hooks.emitEvent({
           id: randomUUID().slice(0, 10),
           type: "SYSTEM",

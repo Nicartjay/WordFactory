@@ -1,4 +1,5 @@
-import type { BoardTile, ChaosLevel, SpecialTileType } from "./types.js";
+import type { BoardTile, ChaosLevel, Ruleset, SpecialTileType } from "./types.js";
+import { rulesetHasSpells } from "./rulesets.js";
 
 /**
  * Authentic 25-die 5x5 Big Boggle / Word Factory letter distribution.
@@ -76,19 +77,40 @@ function pickWeightedSpecial(rng: () => number): SpecialTileType {
   return "2L";
 }
 
+/** The tray is a square of N x N cubes; a normal match is 5 x 5. */
+export const DEFAULT_BOARD_SIZE = 5;
+
+/** Side length of a square tray, read from its cube count (25 cubes is 5, 100 cubes is 10). */
+export function boardSize(board: { length: number }): number {
+  return Math.max(1, Math.round(Math.sqrt(board.length)));
+}
+
+/** Vowels a tray of `count` cubes must hold at least (6 of 25, the classic rule, scaled to any size). */
+export function minVowelsFor(count: number): number {
+  return Math.max(1, Math.ceil((count * 6) / 25 - 1e-9));
+}
+
 export function generateBoard(
   seed: number,
-  chaosLevel: ChaosLevel = "ARCANE"
+  chaosLevel: ChaosLevel = "ARCANE",
+  ruleset: Ruleset = "MAGIC",
+  size: number = DEFAULT_BOARD_SIZE
 ): BoardTile[] {
   const rng = createSeededRng(seed);
-  const diceOrder = shuffleArray([...FACTORY_DICE_5X5], rng);
+  const count = size * size;
+  // A 5x5 tray uses each of the 25 dice once; other sizes deal as many dice as they need (re-using the set)
+  let diceOrder = shuffleArray([...FACTORY_DICE_5X5], rng);
+  while (diceOrder.length < count) {
+    diceOrder = diceOrder.concat(shuffleArray([...FACTORY_DICE_5X5], rng));
+  }
+  diceOrder = diceOrder.slice(0, count);
 
   const tiles: BoardTile[] = diceOrder.map((die, index) => {
     const face = die[Math.floor(rng() * die.length)];
     return {
       index,
-      row: Math.floor(index / 5),
-      col: index % 5,
+      row: Math.floor(index / size),
+      col: index % size,
       letter: face,
       special: "none",
       status: null,
@@ -96,22 +118,26 @@ export function generateBoard(
   });
 
   // Guarantee healthy vowel balance (at least 6 vowels on 5x5)
+  const needVowels = minVowelsFor(count);
   const vowelCount = tiles.filter((t) =>
     (VOWELS as readonly string[]).includes(t.letter)
   ).length;
-  if (vowelCount < 6) {
+  if (vowelCount < needVowels) {
     const consonants = tiles.filter(
       (t) => !(VOWELS as readonly string[]).includes(t.letter)
     );
-    const chosen = shuffleArray(consonants, rng).slice(0, 6 - vowelCount);
+    const chosen = shuffleArray(consonants, rng).slice(0, needVowels - vowelCount);
     for (const tile of chosen) {
       tile.letter = VOWELS[Math.floor(rng() * VOWELS.length)];
     }
   }
 
-  const specialCount =
-    chaosLevel === "CLASSIC" ? 4 : chaosLevel === "ARCANE" ? 6 : 9;
-  spawnSpecialTiles(tiles, specialCount, rng, chaosLevel !== "CLASSIC");
+  if (rulesetHasSpells(ruleset)) {
+    const baseSpecials =
+      chaosLevel === "CLASSIC" ? 4 : chaosLevel === "ARCANE" ? 6 : 9;
+    const specialCount = Math.max(1, Math.round((baseSpecials * count) / 25));
+    spawnSpecialTiles(tiles, specialCount, rng, chaosLevel !== "CLASSIC");
+  }
 
   return tiles;
 }
@@ -169,11 +195,12 @@ export function scrambleBoardTiles(
   board: BoardTile[],
   rng: () => number = Math.random
 ): BoardTile[] {
+  const size = boardSize(board);
   const shuffled = shuffleArray(cloneBoard(board), rng);
   return shuffled.map((tile, index) => ({
     ...tile,
     index,
-    row: Math.floor(index / 5),
-    col: index % 5,
+    row: Math.floor(index / size),
+    col: index % size,
   }));
 }

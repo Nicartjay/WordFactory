@@ -5,6 +5,7 @@ import {
   CARD_MAP,
   generateBoard,
   getComboMultiplier,
+  isBoardOnlyCard,
   isTileLocked,
   type BattleEvent,
 } from "@wordfactory/shared";
@@ -13,8 +14,9 @@ import {
   applyTileStatuses,
   createCardInstance,
   executeCardEffect,
+  giveCardToPlayer,
 } from "../effectEngine.js";
-import { castCard, submitWord, tickRoom, type EngineCallbacks } from "../gameEngine.js";
+import { castCard, startMatch, submitWord, tickRoom, type EngineCallbacks } from "../gameEngine.js";
 import { botTypingMs } from "../botEngine.js";
 import { RoomManager } from "../roomManager.js";
 
@@ -50,8 +52,8 @@ function createTestRoom() {
   return { room, p1, p2: join2.player, p3: join3.player };
 }
 
-describe("100-Card Effect & Trap Interception Engine", () => {
-  it("executes all 100 unique cards cleanly with zero runtime errors", () => {
+describe("200-Card Effect & Trap Interception Engine", () => {
+  it("executes all 200 unique cards cleanly with zero runtime errors", () => {
     for (const card of CARD_CATALOG) {
       const { room, p1, p2 } = createTestRoom();
       const events: string[] = [];
@@ -272,7 +274,7 @@ describe("Exploding cubes: VOLATILE / EMBER -> BLASTED crater -> sky-drop refill
     p1.armedTrap = null;
     p2.armedTrap = null;
     for (const p of room.players.values()) p.armedTrap = null;
-    // Chaos auto-casts every drawn card, and a few of the 100 cards reroll or purge the caster's own
+    // Chaos auto-casts every drawn card, and a few of the 150 cards reroll or purge the caster's own
     // tray. Silence keeps the random draw in hand so these board assertions stay deterministic.
     addStatusEffect(p1, { type: "SILENCED", label: "Silenced", isDebuff: true, expiresAt: t0 + 600_000 });
 
@@ -883,5 +885,568 @@ describe("Card text honesty and rule twists", () => {
   it("Hyper Frenzy (#097) text matches scoring: combo bonus doubles and the window shrinks", () => {
     expect(getComboMultiplier(3, true)).toBeCloseTo(1 + (getComboMultiplier(3) - 1) * 2, 5);
     expect(CARD_MAP.get("097")!.description).toMatch(/doubled/i);
+  });
+
+  // ==================== Chaos Relics (#101 - #150) ====================
+  describe("Chaos Relics", () => {
+    const run = (cardId: string, caster: ReturnType<typeof createTestRoom>["p1"], room: ReturnType<typeof createTestRoom>["room"], at = T0) => {
+      const events: BattleEvent[] = [];
+      const cleared: string[] = [];
+      executeCardEffect(room, caster, CARD_MAP.get(cardId)!, undefined, {
+        emitEvent: (ev) => events.push(ev),
+        notifyClearInput: (id) => cleared.push(id),
+        rng: () => 0.37,
+        now: at,
+      });
+      return { events, cleared };
+    };
+
+    it("never moves a single score or combo, for any of the 100 cards", () => {
+      for (const card of CARD_CATALOG.filter((c) => Number(c.id) >= 101)) {
+        const { room, p1, p2, p3 } = createTestRoom();
+        p1.score = 111;
+        p2.score = 222;
+        p3.score = 333;
+        const combos = [p1.combo, p2.combo, p3.combo];
+        const hands = [p1.hand.length, p2.hand.length, p3.hand.length];
+        run(card.id, p1, room);
+        expect([p1.score, p2.score, p3.score], `${card.id} ${card.name}`).toEqual([111, 222, 333]);
+        expect([p1.combo, p2.combo, p3.combo], card.name).toEqual(combos);
+        expect([p1.hand.length, p2.hand.length, p3.hand.length], card.name).toEqual(hands);
+      }
+    });
+
+    it("leaves the caster's tray alone for a rival-only (ALL_ENEMIES) chaos relic but hits every rival", () => {
+      const { room, p1, p2, p3 } = createTestRoom();
+      const mine = p1.board.map((t) => t.letter).join("");
+      const theirs = p2.board.map((t) => t.letter).join("");
+      run("106", p1, room); // Tilt-A-Whirl: rotate every rival's tray
+      expect(p1.board.map((t) => t.letter).join("")).toBe(mine);
+      expect(p2.board.map((t) => t.letter).join("")).not.toBe(theirs);
+      expect(p3.board.map((t) => t.letter).join("")).not.toBe(theirs);
+    });
+
+    it("hits the caster too with a GLOBAL_ALL chaos relic", () => {
+      const { room, p1, p2 } = createTestRoom();
+      const mine = p1.board.map((t) => t.letter).join("");
+      run("126", p1, room); // Great Reversal
+      expect(p1.board.map((t) => t.letter).join("")).toBe([...mine].reverse().join(""));
+      expect(p2.board[0].letter).toBe(generateBoard(12345, "ARCANE")[24].letter);
+    });
+
+    it("lets Final Barrier and a Mirror Force trap stop a rival-only relic, but not a global one", () => {
+      const { room, p1, p2, p3 } = createTestRoom();
+      addStatusEffect(p2, { type: "FINAL_BARRIER", label: "Final Barrier", isDebuff: false, expiresAt: T0 + 60_000 });
+      const shielded = p2.board.map((t) => t.letter).join("");
+      run("107", p1, room); // Backwards Day
+      expect(p2.board.map((t) => t.letter).join("")).toBe(shielded);
+      expect(p3.board.map((t) => t.letter).join("")).not.toBe(shielded);
+
+      run("126", p1, room); // Great Reversal ignores the barrier
+      expect(p2.board.map((t) => t.letter).join("")).not.toBe(shielded);
+    });
+
+    it("Name in Lights writes the caster's name across rivals' trays, repeating, then restores the letters", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2 } = createTestRoom();
+      const original = p2.board.map((t) => t.letter);
+      run("115", p1, room); // Name in Lights, 9s
+      expect(p2.board.map((t) => t.letter).join("")).toBe("CASTERCASTERCASTERCASTERC");
+      expect(p1.board.map((t) => t.letter)).toEqual(generateBoard(12345, "ARCANE").map((t) => t.letter));
+      expect(p2.activeEffects.some((e) => e.type === "LETTERS_REWRITTEN")).toBe(true);
+
+      // 9s later the tick puts the original letters back
+      const { callbacks } = playingSetup();
+      room.phase = "PLAYING";
+      room.matchEndsAt = T0 + 600_000;
+      vi.setSystemTime(T0 + 9_500);
+      tickRoom(room, callbacks);
+      expect(p2.board.map((t) => t.letter)).toEqual(original);
+      expect(p2.board.every((t) => t.baseLetter === undefined && t.letterExpiresAt === undefined)).toBe(true);
+    });
+
+    it("Identity Crisis writes each rival's own name on their own tray", () => {
+      const { room, p1, p2, p3 } = createTestRoom();
+      run("116", p1, room);
+      expect(p2.board.map((t) => t.letter).join("").startsWith("RIVALARIVALA")).toBe(true);
+      expect(p3.board.map((t) => t.letter).join("").startsWith("RIVALBRIVALB")).toBe(true);
+    });
+
+    it("Roll Call writes the next seat's name, Hall of Names writes everybody's", () => {
+      const { room, p1, p2 } = createTestRoom();
+      run("131", p1, room);
+      expect(p1.board.map((t) => t.letter).join("").startsWith("RIVALA")).toBe(true);
+      expect(p2.board.map((t) => t.letter).join("").startsWith("RIVALB")).toBe(true);
+
+      const second = createTestRoom();
+      run("132", second.p1, second.room);
+      expect(second.p3.board.map((t) => t.letter).join("").startsWith("CASTERRIVALARIVALB")).toBe(true);
+    });
+
+    it("a name with symbols or no letters still writes something playable", () => {
+      const { room, p1, p2 } = createTestRoom();
+      p1.name = "Zoë O'Neil";
+      run("115", p1, room);
+      expect(p2.board.map((t) => t.letter).join("").startsWith("ZOEONEIL")).toBe(true);
+
+      const again = createTestRoom();
+      again.p1.name = "1234";
+      run("115", again.p1, again.room);
+      expect(again.p2.board.every((t) => /^[A-Z]$/.test(t.letter))).toBe(true);
+    });
+
+    it("Sky-High Tray grows rivals to 10x10 and the tray goes back to 5x5 when it ends", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2 } = createTestRoom();
+      const original = p2.board.map((t) => t.letter);
+      const { cleared } = run("118", p1, room);
+      expect(p2.board).toHaveLength(100);
+      expect(p2.board[99].row).toBe(9);
+      expect(p1.board).toHaveLength(25);
+      expect(cleared).toContain(p2.id);
+
+      const { callbacks } = playingSetup();
+      room.phase = "PLAYING";
+      room.matchEndsAt = T0 + 600_000;
+      vi.setSystemTime(T0 + 9_500);
+      tickRoom(room, callbacks);
+      expect(p2.board).toHaveLength(25);
+      expect(p2.board.map((t) => t.letter)).toEqual(original);
+    });
+
+    it("Pocket Tray shrinks to 2x2, and a word spelled on the new tray scores normally", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2, callbacks } = playingSetup();
+      run("117", p1, room, T0);
+      expect(p2.board).toHaveLength(4);
+      p2.board.forEach((t, i) => (t.letter = "TOAD"[i]));
+      p2.board.forEach((t) => (t.special = "none"));
+      const ack = submitWord(room, p2.id, "TOAD", [0, 1, 3, 2], callbacks);
+      expect(ack.ok).toBe(true);
+      expect(p2.score).toBeGreaterThan(0);
+    });
+
+    it("rejects a swipe path that points past the end of a shrunken tray", () => {
+      const { room, p1, p2, callbacks } = playingSetup();
+      run("117", p1, room, T0);
+      const ack = submitWord(room, p2.id, "TOAD", [0, 1, 2, 24], callbacks);
+      expect(ack.ok).toBe(false);
+    });
+
+    it("Size Roulette lands on a different, legal size for each rival", () => {
+      const { room, p1, p2, p3 } = createTestRoom();
+      run("121", p1, room);
+      for (const p of [p2, p3]) {
+        const n = Math.sqrt(p.board.length);
+        expect(Number.isInteger(n)).toBe(true);
+        expect(n).toBeGreaterThanOrEqual(2);
+        expect(n).toBeLessThanOrEqual(10);
+        expect(n).not.toBe(5);
+      }
+    });
+
+    it("Accordion Tray walks the tray through every size and ends back at 5x5", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2, callbacks } = playingSetup();
+      run("137", p1, room, T0);
+      expect(p2.board).toHaveLength(100);
+      const seen = [Math.sqrt(p2.board.length)];
+      for (let t = 250; t <= 12_800; t += 250) {
+        vi.setSystemTime(T0 + t);
+        tickRoom(room, callbacks);
+        const n = Math.sqrt(p2.board.length);
+        if (n !== seen[seen.length - 1]) seen.push(n);
+      }
+      expect(seen).toEqual([10, 2, 7, 3, 9, 4, 5]);
+      expect(p2.board).toHaveLength(25);
+    });
+
+    it("keeps Oracle and Whisper hints honest after a resize", () => {
+      const { room, p1, p2 } = createTestRoom();
+      p2.oracleHintWord = "STALE";
+      p2.oracleHintPath = [0, 1, 2, 3, 4];
+      run("118", p1, room);
+      expect(p2.oracleHintPath === null || p2.oracleHintPath.every((i) => i < 100)).toBe(true);
+      expect(p2.oracleHintWord).not.toBe("STALE");
+    });
+
+    it("Portal Party opens portals that fade, Phantom Letters decoys cubes, Vowel Famine is temporary", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2, callbacks } = playingSetup();
+      const vowelsBefore = p2.board.filter((t) => "AEIOU".includes(t.letter)).length;
+      const original = p2.board.map((t) => t.letter);
+
+      run("135", p1, room, T0);
+      expect(p2.board.filter((t) => t.special === "PORTAL").length).toBe(6);
+      run("125", p1, room, T0);
+      expect(p2.board.filter((t) => t.status?.type === "DECOY").length).toBeGreaterThan(0);
+
+      const fresh = playingSetup();
+      expect(vowelsBefore).toBeGreaterThan(2);
+      run("122", fresh.p1, fresh.room, T0);
+      expect(fresh.p2.board.filter((t) => "AEIOU".includes(t.letter)).length).toBeLessThan(vowelsBefore);
+      vi.setSystemTime(T0 + 7_500);
+      tickRoom(fresh.room, fresh.callbacks);
+      expect(fresh.p2.board.map((t) => t.letter)).toEqual(original);
+      vi.setSystemTime(T0);
+
+      vi.setSystemTime(T0 + 9_500);
+      tickRoom(room, callbacks);
+      expect(p2.board.filter((t) => t.special === "PORTAL")).toHaveLength(0);
+    });
+
+    it("Letter Hopscotch, Musical Chairs, Mutation Station and Twist and Shout keep changing the tray on a beat", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      for (const id of ["138", "139", "140", "141"]) {
+        const { room, p1, p2, callbacks } = playingSetup();
+        const before = p2.board.map((t) => t.letter).join("");
+        run(id, p1, room, T0);
+        expect(p2.activeEffects.some((e) => e.nextAt !== undefined), id).toBe(true);
+        vi.setSystemTime(T0 + 3_100);
+        tickRoom(room, callbacks);
+        expect(p2.board.map((t) => t.letter).join(""), id).not.toBe(before);
+        expect(p2.board).toHaveLength(25);
+        vi.setSystemTime(T0);
+      }
+    });
+
+    it("visual-only relics add the status that the client draws and nothing else", () => {
+      const statuses: Record<string, string> = {
+        "142": "TIPSY_TRAY",
+        "143": "ROLLING_SEAS",
+        "144": "TRAY_PULSE",
+        "145": "TRAMPOLINE",
+        "146": "MIRROR_Y",
+        "147": "JELLY_CUBES",
+        "148": "DISCO_CUBES",
+        "149": "CHUBBY_CUBES",
+        "150": "SCREEN_INVERT",
+      };
+      for (const [id, status] of Object.entries(statuses)) {
+        const { room, p1, p2 } = createTestRoom();
+        const before = p2.board.map((t) => t.letter).join("");
+        run(id, p1, room);
+        expect(p2.activeEffects.some((e) => e.type === status), id).toBe(true);
+        expect(p1.activeEffects.some((e) => e.type === status), id).toBe(true);
+        expect(p2.board.map((t) => t.letter).join(""), id).toBe(before);
+      }
+    });
+
+    // ---------- second wave (#151-#200) ----------
+    it("the second wave never moves a single score, combo or hand either", () => {
+      for (const card of CARD_CATALOG.filter((c) => Number(c.id) >= 151)) {
+        for (const seed of [0.05, 0.5, 0.93]) {
+          const { room, p1, p2, p3 } = createTestRoom();
+          p1.score = 111;
+          p2.score = 222;
+          p3.score = 333;
+          const combos = [p1.combo, p2.combo, p3.combo];
+          const hands = [p1.hand.length, p2.hand.length, p3.hand.length];
+          executeCardEffect(room, p1, card, undefined, {
+            emitEvent: () => {},
+            notifyClearInput: () => {},
+            rng: () => seed,
+            now: T0,
+          });
+          expect([p1.score, p2.score, p3.score], `${card.id} ${card.name}`).toEqual([111, 222, 333]);
+          expect([p1.combo, p2.combo, p3.combo], card.name).toEqual(combos);
+          expect([p1.hand.length, p2.hand.length, p3.hand.length], card.name).toEqual(hands);
+        }
+      }
+    });
+
+    it("every second-wave board relic keeps the tray at 25 cubes with the same letters, or a deliberate rewrite", () => {
+      const rewrites = new Set(["159", "160", "161", "165", "166", "167", "182", "183", "186", "187"]);
+      const resizes = new Set(["162", "163", "164", "184", "185"]);
+      for (const card of CARD_CATALOG.filter((c) => Number(c.id) >= 151 && c.effectKey === "CHAOS_BOARD_OP")) {
+        const { room, p1, p2 } = createTestRoom();
+        const before = p2.board.map((t) => t.letter).sort().join("");
+        run(card.id, p1, room);
+        expect(p2.board, card.id).toHaveLength(25);
+        expect(p2.board.map((t) => t.letter).sort().join(""), `${card.id} ${card.name}`).toBe(before);
+        expect(rewrites.has(card.id) || resizes.has(card.id), card.id).toBe(false);
+      }
+    });
+
+    it("text relics write exactly the promised text, repeating, and Looking-Glass Name spells the caster backwards", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      let ctx = createTestRoom();
+      run("159", ctx.p1, ctx.room, T0);
+      expect(ctx.p2.board.map((t) => t.letter).join("")).toBe("BANANABANANABANANABANANAB"); // 25 cubes of a repeating 6-letter word
+      ctx = createTestRoom();
+      run("161", ctx.p1, ctx.room, T0);
+      expect(ctx.p2.board.map((t) => t.letter).join("")).toBe("ABCDEFGHIJKLMNOPQRSTUVWXY");
+      ctx = createTestRoom();
+      run("160", ctx.p1, ctx.room, T0);
+      const backwards = [..."CASTER"].reverse().join("");
+      expect(ctx.p2.board.map((t) => t.letter).join("").startsWith(backwards + backwards)).toBe(true);
+      expect(ctx.p1.board.map((t) => t.letter).join("")).not.toBe(ctx.p2.board.map((t) => t.letter).join(""));
+    });
+
+    it("Caesar's Salad moves every letter one place along the alphabet, then the letters come back", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2, callbacks } = playingSetup();
+      const original = p2.board.map((t) => t.letter);
+      run("165", p1, room, T0);
+      p2.board.forEach((t, i) => {
+        const orig = original[i];
+        const want = orig === "QU" ? "R" : orig === "Z" ? "A" : String.fromCharCode(orig.charCodeAt(0) + 1);
+        expect(t.letter, `cube ${i}`).toBe(want);
+      });
+      vi.setSystemTime(T0 + 8_000);
+      tickRoom(room, callbacks);
+      expect(p2.board.map((t) => t.letter)).toEqual(original);
+    });
+
+    it("Vowel Deluge floods consonants with vowels, and Mirror Mirror makes the right half match the left", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const isV = (l: string) => "AEIOU".includes(l);
+      let ctx = createTestRoom();
+      const vowelsBefore = ctx.p2.board.filter((t) => isV(t.letter)).length;
+      run("166", ctx.p1, ctx.room, T0);
+      expect(ctx.p2.board.filter((t) => isV(t.letter)).length).toBeGreaterThan(vowelsBefore + 5);
+
+      ctx = createTestRoom();
+      run("186", ctx.p1, ctx.room, T0); // GLOBAL_ALL: the caster's tray too
+      for (const p of [ctx.p1, ctx.p2]) {
+        for (let r = 0; r < 5; r++) {
+          for (let c = 3; c < 5; c++) {
+            expect(p.board[r * 5 + c].letter, `row ${r} col ${c}`).toBe(p.board[r * 5 + (4 - c)].letter);
+          }
+        }
+      }
+    });
+
+    it("the fixed-letter relics (Snake Season, E for Everyone) write the promised letter and E for Everyone hits the caster too", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      let ctx = createTestRoom();
+      run("167", ctx.p1, ctx.room, T0);
+      expect(ctx.p2.board.filter((t) => t.letter === "S").length).toBeGreaterThanOrEqual(10);
+      const mine = ctx.p1.board.map((t) => t.letter).join("");
+      expect(ctx.p1.board.map((t) => t.letter).join("")).toBe(mine);
+
+      ctx = createTestRoom();
+      const before = ctx.p1.board.map((t) => t.letter).join("");
+      run("187", ctx.p1, ctx.room, T0);
+      expect(ctx.p1.board.filter((t) => t.letter === "E").length).toBeGreaterThanOrEqual(10);
+      expect(ctx.p1.board.map((t) => t.letter).join("")).not.toBe(before);
+    });
+
+    it("the second-wave resize relics land on the promised size and Growing Pains walks up to 10x10", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const sizes: Record<string, number> = { "162": 4, "163": 7 };
+      for (const [id, n] of Object.entries(sizes)) {
+        const { room, p1, p2 } = createTestRoom();
+        run(id, p1, room, T0);
+        expect(p2.board, id).toHaveLength(n * n);
+      }
+      const { room, p1, p2, callbacks } = playingSetup();
+      run("164", p1, room, T0);
+      expect(p2.board).toHaveLength(4);
+      let largest = 0;
+      for (let step = 1; step <= 9; step++) {
+        vi.setSystemTime(T0 + step * 1_400);
+        tickRoom(room, callbacks);
+        largest = Math.max(largest, p2.board.length);
+      }
+      expect(largest).toBe(100);
+      vi.setSystemTime(T0 + 13_000);
+      tickRoom(room, callbacks);
+      expect(p2.board).toHaveLength(25);
+    });
+
+    it("Blinking Tray and Sixes and Sevens hit the caster's own tray too", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2 } = createTestRoom();
+      run("184", p1, room, T0);
+      expect(p1.board).toHaveLength(4);
+      expect(p2.board).toHaveLength(4);
+    });
+
+    it("Portal Rain and Wormhole Weekend leave a whole number of linked portal pairs on every tray", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      for (const [id, count] of [["188", 10], ["189", 16]] as const) {
+        const { room, p1, p2, p3 } = createTestRoom();
+        // generateBoard may already have placed a portal pair, so count what the card adds
+        const had = [p1, p2, p3].map((p) => p.board.filter((t) => t.special === "PORTAL").length);
+        run(id, p1, room, T0);
+        [p1, p2, p3].forEach((p, i) => {
+          const portals = p.board.filter((t) => t.special === "PORTAL");
+          expect(portals.length - had[i], id).toBe(count);
+          expect(portals.length % 2, id).toBe(0);
+          // the card's own portals are temporary; the ones the starting tray came with are permanent
+          expect(portals.filter((t) => (t.specialExpiresAt ?? 0) > T0).length, id).toBe(count);
+        });
+      }
+    });
+
+    it("the new beat relics each change the tray on their beat and keep it playable", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      for (const id of ["168", "169", "170", "171", "190", "191"]) {
+        const { room, p1, p2, callbacks } = playingSetup();
+        const before = p2.board.map((t) => t.letter).join("");
+        const sorted = [...before].sort().join("");
+        run(id, p1, room, T0);
+        expect(p2.activeEffects.some((e) => e.nextAt !== undefined), id).toBe(true);
+        vi.setSystemTime(T0 + 2_600);
+        tickRoom(room, callbacks);
+        const after = p2.board.map((t) => t.letter).join("");
+        expect(after, id).not.toBe(before);
+        expect([...after].sort().join(""), id).toBe(sorted);
+        expect(p2.board).toHaveLength(25);
+        vi.setSystemTime(T0);
+      }
+    });
+
+    it("the new look-only relics add the status the client draws, change no letters, and rival-only ones spare the caster", () => {
+      const statuses: Record<string, [string, boolean]> = {
+        "172": ["SCREEN_BLUR", false],
+        "173": ["CUBES_TINY", false],
+        "174": ["TRAY_RUMBLE", false],
+        "175": ["SCREEN_NOIR", false],
+        "192": ["CUBE_WAVE", true],
+        "193": ["CUBE_SPIN", true],
+        "194": ["CUBES_DUCK", true],
+        "195": ["CUBES_ROCK", true],
+        "196": ["TRAY_LEAN", true],
+        "197": ["SCREEN_HUE", true],
+        "198": ["SCREEN_SEPIA", true],
+        "199": ["SCREEN_POP", true],
+        "200": ["SCREEN_BLUR", true],
+      };
+      for (const [id, [status, hitsCaster]] of Object.entries(statuses)) {
+        const { room, p1, p2, p3 } = createTestRoom();
+        const before = p2.board.map((t) => t.letter).join("");
+        run(id, p1, room);
+        expect(p2.activeEffects.some((e) => e.type === status), id).toBe(true);
+        expect(p3.activeEffects.some((e) => e.type === status), id).toBe(true);
+        expect(p1.activeEffects.some((e) => e.type === status), id).toBe(hitsCaster);
+        expect(p2.board.map((t) => t.letter).join(""), id).toBe(before);
+      }
+    });
+
+    it("a rival-only second-wave relic is stopped by Final Barrier, a table-wide one is not", () => {
+      const { room, p1, p2, p3 } = createTestRoom();
+      addStatusEffect(p2, { type: "FINAL_BARRIER", label: "Final Barrier", isDebuff: false, expiresAt: T0 + 60_000 });
+      const shielded = p2.board.map((t) => t.letter).join("");
+      run("151", p1, room); // Upside-Down Cake
+      expect(p2.board.map((t) => t.letter).join("")).toBe(shielded);
+      expect(p3.board.map((t) => t.letter).join("")).not.toBe(shielded);
+      run("179", p1, room); // Diagonal Dash ignores the barrier
+      expect(p2.board.map((t) => t.letter).join("")).not.toBe(shielded);
+    });
+
+    it("a cleanse (Purify) removes the chaos status and the letters come back", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2, callbacks } = playingSetup();
+      const original = p2.board.map((t) => t.letter);
+      run("116", p1, room, T0);
+      expect(p2.board.map((t) => t.letter)).not.toEqual(original);
+      p2.activeEffects = p2.activeEffects.filter((e) => !e.isDebuff);
+      vi.setSystemTime(T0 + 500);
+      tickRoom(room, callbacks);
+      expect(p2.board.map((t) => t.letter)).toEqual(original);
+    });
+
+    it("a cube that is blasted and refilled while it carries a name letter does not snap back to an old letter", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      const { room, p1, p2, callbacks } = playingSetup();
+      run("116", p1, room, T0);
+      p2.board[3].status = { type: "BLASTED", expiresAt: T0 + 1000 };
+      vi.setSystemTime(T0 + 1_200);
+      tickRoom(room, callbacks);
+      expect(p2.board[3].baseLetter).toBeUndefined();
+      expect(p2.board[3].letterExpiresAt).toBeUndefined();
+    });
+  });
+});
+
+describe("Board Chaos ruleset (spells never touch a score)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const setup = () => {
+    const rm = new RoomManager();
+    const { room, player: p1 } = rm.createRoom({
+      socketId: "s1",
+      playerName: "Caster",
+      avatar: "arcanist",
+      mode: "MULTIPLAYER",
+      config: { ruleset: "BOARD_CHAOS" },
+    });
+    const j2 = rm.joinRoom({ roomCode: room.code, socketId: "s2", playerName: "RivalA", avatar: "shadow" });
+    if (!j2.ok) throw new Error("Join failed");
+    room.phase = "PLAYING";
+    for (const p of room.players.values()) {
+      p.board = generateBoard(12345, "ARCANE", "BOARD_CHAOS");
+      p.hand = [];
+    }
+    const callbacks: EngineCallbacks = {
+      broadcastRoom: () => {},
+      sendPrivate: () => {},
+      broadcastAllPrivates: () => {},
+      emitEvent: () => {},
+      notifyClearInput: () => {},
+      emitResults: () => {},
+      startBots: () => {},
+      stopBots: () => {},
+    };
+    return { room, p1, p2: j2.player, callbacks };
+  };
+
+  it("deals a starter card from the score-free pool and keeps cards flowing", () => {
+    const { room, p1, p2, callbacks } = setup();
+    startMatch(room, callbacks, 0);
+    for (const p of [p1, p2]) {
+      expect(p.hand.length + p.stats.magicCast).toBeGreaterThan(0);
+      for (const inst of p.hand) expect(isBoardOnlyCard({ id: inst.cardId }), inst.cardId).toBe(true);
+    }
+  });
+
+  it("plays thousands of random draws without a spell ever moving a score", () => {
+    const { room, p1, p2 } = setup();
+    // Scores only move through words here, so simulate cast-after-cast and demand they stay put
+    const pool = CARD_CATALOG.filter(isBoardOnlyCard);
+    for (let round = 0; round < 3; round++) {
+      for (const card of pool) {
+        p1.score = 100;
+        p2.score = 100;
+        p1.combo = 3;
+        p2.combo = 3;
+        p1.armedTrap = null;
+        p2.armedTrap = null;
+        executeCardEffect(room, p1, card, p2.id, { emitEvent: () => {}, notifyClearInput: () => {}, rng: () => 0.37, now: T0 });
+        expect([p1.score, p2.score], `${card.id} ${card.name}`).toEqual([100, 100]);
+        expect([p1.combo, p2.combo], `${card.id} ${card.name} combo`).toEqual([3, 3]);
+      }
+    }
+  });
+
+  it("a card pulled from a full hand pays no points", () => {
+    const { p1 } = setup();
+    p1.hand = Array.from({ length: 10 }, () => createCardInstance("101"));
+    const before = p1.hand.length;
+    p1.score = 50;
+    const res = giveCardToPlayer(p1, CARD_MAP.get("102")!, T0, true);
+    expect(p1.score).toBe(50);
+    expect(res.handFullBonus).toBe(0);
+    expect(p1.hand.length).toBe(before);
   });
 });

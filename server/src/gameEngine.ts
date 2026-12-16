@@ -1,13 +1,24 @@
 import { randomUUID } from "./ids.js";
 import {
+  applyBoardOp,
+  boardSize,
   calculateWordScore,
   CARD_MAP,
+  changedTiles,
+  clearLetterRewrite,
   cloneBoard,
   computeMatchAwards,
+  DEFAULT_BOARD_SIZE,
   drawRandomCardDefinition,
   FACTORY_DICE_5X5,
   findBestWordPath,
   generateBoard,
+  isBoardOnlyRuleset,
+  isTileLocked,
+  minVowelsFor,
+  resizeBoard,
+  restoreRewrittenLetters,
+  rulesetHasSpells,
   scrambleBoardTiles,
   shuffleArray,
   solveBoardWords,
@@ -19,6 +30,8 @@ import {
   type CardInstance,
   type MatchResults,
   type PlayerFinalSummary,
+  type RoomChatMessage,
+  type RoomReturnAck,
   type WordSubmitAck,
 } from "@wordfactory/shared";
 import { getDictionary } from "./dictionary.js";
@@ -31,8 +44,10 @@ import {
   giveCardToPlayer,
   hasActiveStatus,
   refreshHints,
+  rerollTileLetter,
 } from "./effectEngine.js";
 import {
+  appendRoomChat,
   createEmptyStats,
   toPrivatePlayer,
   toPublicRoom,
@@ -45,6 +60,7 @@ export interface EngineCallbacks {
   sendPrivate: (room: ServerRoom, player: ServerPlayer) => void;
   broadcastAllPrivates: (room: ServerRoom) => void;
   emitEvent: (room: ServerRoom, event: BattleEvent) => void;
+  emitChat?: (room: ServerRoom, message: RoomChatMessage) => void;
   notifyClearInput: (room: ServerRoom, playerId: string, reason: string) => void;
   emitResults: (room: ServerRoom, results: MatchResults) => void;
   startBots: (room: ServerRoom) => void;
@@ -59,13 +75,16 @@ export function startMatch(
   stopRoomTimers(room, callbacks);
 
   const now = Date.now();
+  const isMagic = rulesetHasSpells(room.config.ruleset);
+  const boardOnly = isBoardOnlyRuleset(room.config.ruleset);
   room.seed = Math.floor(Math.random() * 2_000_000_000);
-  room.initialBoard = generateBoard(room.seed, room.config.chaosLevel);
+  room.initialBoard = generateBoard(room.seed, room.config.chaosLevel, room.config.ruleset);
   room.lastResults = null;
 
   const hasOpponents = room.players.size > 1;
 
   for (const player of room.players.values()) {
+    player.viewingResults = false;
     player.score = 0;
     player.combo = 0;
     player.comboExpiresAt = 0;
@@ -82,13 +101,16 @@ export function startMatch(
     player.hintWords = [];
     player.stats = createEmptyStats();
 
-    // Deal 1 starter card so players can duel with magic right away!
-    const starter = drawRandomCardDefinition({
-      wordLength: 4,
-      combo: 1,
-      hasOpponents,
-    });
-    giveCardToPlayer(player, starter, now);
+    // Deal 1 starter card in Magic mode so players can duel with magic right away!
+    if (isMagic) {
+      const starter = drawRandomCardDefinition({
+        wordLength: 4,
+        combo: 1,
+        hasOpponents,
+        boardOnly,
+      });
+      giveCardToPlayer(player, starter, now, boardOnly);
+    }
   }
 
   if (countdownMs <= 0) {
@@ -108,6 +130,105 @@ export function startMatch(
   room.tickInterval = setInterval(() => {
     tickRoom(room, callbacks);
   }, 250);
+}
+
+/**
+ * Timed work for the Chaos Relics (#101-#150), run for every player on every tick:
+ *  - the tray follows its BOARD_RESIZED effect and goes back to 5x5 when the effect ends or is cleansed;
+ *  - rewritten letters (name boards, vowel famine ...) turn back into the letters they were;
+ *  - Letter Hopscotch, Musical Chairs, Mutation Station and Twist and Shout move the letters on a beat.
+ * None of it touches a score. Returns true when the tray changed, so the engine re-sends it.
+ */
+function tickChaosEffects(
+  room: ServerRoom,
+  player: ServerPlayer,
+  callbacks: EngineCallbacks,
+  now: number
+): boolean {
+  let dirty = false;
+
+  // 1. Tray size
+  const resize = player.activeEffects.find((e) => e.type === "BOARD_RESIZED");
+  let wanted = DEFAULT_BOARD_SIZE;
+  if (resize && resize.expiresAt > now) {
+    if (resize.sizes && resize.stepMs && resize.nextAt !== undefined && resize.nextAt <= now) {
+      const step = Math.min((resize.step ?? 0) + 1, resize.sizes.length - 1);
+      resize.step = step;
+      resize.value = resize.sizes[step];
+      resize.nextAt = step < resize.sizes.length - 1 ? now + resize.stepMs : undefined;
+      resize.label = `${resize.label.replace(/\s\d+x\d+$/, "")} ${resize.value}x${resize.value}`;
+    }
+    wanted = resize.value ?? DEFAULT_BOARD_SIZE;
+  }
+  if (boardSize(player.board) !== wanted) {
+    player.board = resizeBoard(player.board, wanted, Math.random);
+    player.shuffleSeq += 1;
+    refreshHints(player, now);
+    callbacks.notifyClearInput(room, player.id, `Your tray is now ${wanted}x${wanted}!`);
+    dirty = true;
+  }
+
+  // 2. Rewritten letters go back once the spell ends (or at once if it was cleansed away)
+  const restored = restoreRewrittenLetters(
+    player.board,
+    now,
+    !hasActiveStatus(player, "LETTERS_REWRITTEN", now)
+  );
+  if (restored.length > 0) {
+    refreshHints(player, now);
+    dirty = true;
+  }
+
+  // 3. Beat-driven effects: swap, shuffle, rotate or mutate on every step
+  for (const eff of player.activeEffects) {
+    if (eff.type === "BOARD_RESIZED") continue;
+    if (eff.nextAt === undefined || !eff.stepMs || eff.expiresAt <= now || eff.nextAt > now) continue;
+    eff.nextAt = now + eff.stepMs;
+    const total = player.board.length;
+
+    if (eff.type === "LETTER_HOP") {
+      const before = player.board;
+      player.board = applyBoardOp(before, "SWAP_PAIRS", Math.random, {
+        count: Math.max(2, Math.round(total / 8)),
+      });
+      for (const i of changedTiles(before, player.board)) {
+        player.board[i].skyDropSeq = (player.board[i].skyDropSeq ?? 0) + 1;
+      }
+    } else if (eff.type === "MUSICAL_CHAIRS") {
+      player.board = applyBoardOp(player.board, "SHIFT_ONE", Math.random);
+      player.shuffleSeq += 1;
+    } else if (eff.type === "BOARD_TWIRL") {
+      player.board = applyBoardOp(player.board, "ROTATE_CW", Math.random);
+      player.shuffleSeq += 1;
+    } else if (eff.type === "TRAY_FLIPFLOP") {
+      player.board = applyBoardOp(player.board, "FLIP_UD", Math.random);
+      player.shuffleSeq += 1;
+    } else if (eff.type === "ROW_RUMBA") {
+      player.board = applyBoardOp(player.board, "ROW_SLIDE", Math.random);
+      player.shuffleSeq += 1;
+    } else if (eff.type === "CONGA_LINE") {
+      player.board = applyBoardOp(player.board, "COL_SLIDE", Math.random);
+      player.shuffleSeq += 1;
+    } else if (eff.type === "RIFFLE_HOUR") {
+      player.board = applyBoardOp(player.board, "RIFFLE", Math.random);
+      player.shuffleSeq += 1;
+    } else if (eff.type === "ROUNDABOUT") {
+      player.board = applyBoardOp(player.board, "RINGS_SPIN", Math.random);
+      player.shuffleSeq += 1;
+    } else if (eff.type === "LETTER_MUTATE") {
+      const open = shuffleArray(
+        player.board.filter((t) => !isTileLocked(t, now)),
+        Math.random
+      ).slice(0, Math.max(2, Math.round(total / 8)));
+      for (const t of open) rerollTileLetter(player, t, Math.random);
+    } else {
+      continue;
+    }
+    refreshHints(player, now);
+    dirty = true;
+  }
+
+  return dirty;
 }
 
 export function stopRoomTimers(
@@ -131,12 +252,13 @@ function rollFreshLetter(player: ServerPlayer, tile: BoardTile): void {
     (VOWELS as readonly string[]).includes(t.letter)
   ).length;
   tile.letter =
-    vowelCount < 6
+    vowelCount < minVowelsFor(player.board.length)
       ? VOWELS[Math.floor(Math.random() * VOWELS.length)]
       : die[Math.floor(Math.random() * die.length)];
   tile.special = Math.random() < 0.14 ? "2L" : "none";
   clearTempSpecial(tile);
   tile.skyDropSeq = (tile.skyDropSeq ?? 0) + 1;
+  clearLetterRewrite(tile);
 }
 
 /**
@@ -181,8 +303,10 @@ export function tickRoom(room: ServerRoom, callbacks: EngineCallbacks): void {
   let privateDirty = false;
 
   for (const player of room.players.values()) {
-    // 0. Cards received (starter card, queued traps, cards held through a Silence) fire automatically
-    autoCastHand(room, player, callbacks);
+    // 0. In Magic mode, cards received (starter card, queued traps, cards held through a Silence) fire automatically
+    if (rulesetHasSpells(room.config.ruleset)) {
+      autoCastHand(room, player, callbacks);
+    }
 
     // 1. Clean expired tile statuses & sky-drop fresh letters into 5s BLASTED craters!
     let skyDropped = false;
@@ -196,14 +320,17 @@ export function tickRoom(room: ServerRoom, callbacks: EngineCallbacks): void {
         }
         privateDirty = true;
       }
-      // Card-made Cursed cubes are temporary: they fade back to plain cubes when their timer ends
+      // Card-made Cursed and Portal cubes are temporary: they fade back to plain cubes when their timer ends
       if (tile.specialExpiresAt !== undefined && tile.specialExpiresAt <= now) {
-        if (tile.special === "CURSED") tile.special = "none";
+        if (tile.special === "CURSED" || tile.special === "PORTAL") tile.special = "none";
         clearTempSpecial(tile);
         privateDirty = true;
       }
     }
     if (skyDropped) refreshHints(player, now);
+
+    // 1b. Chaos relics: rewritten letters and resized trays go back, and hopping letters keep hopping
+    if (tickChaosEffects(room, player, callbacks, now)) privateDirty = true;
 
     // 2. Clean expired player status effects
     const prevEffLen = player.activeEffects.length;
@@ -465,213 +592,219 @@ export function submitWord(
     player.stats.bestWord = word;
   }
 
-  // Check Exploding Cubes when used (VOLATILE armed bombs + EMBER special cubes -> 5s BLASTED crater -> Sky-Drop refill!)
-  const explodedIndices: number[] = [];
-  for (const tileIdx of resolvedPath) {
-    const t = player.board[tileIdx];
-    if (!t) continue;
-    const isVolatile = t.status?.type === "VOLATILE" && t.status.expiresAt > now;
-    const isEmber = t.special === "EMBER";
-    if (isVolatile || isEmber) {
-      t.status = { type: "BLASTED", expiresAt: now + 5000 };
-      if (isEmber) t.special = "none";
-      explodedIndices.push(tileIdx);
-    }
-  }
-  if (explodedIndices.length > 0) {
-    callbacks.emitEvent(room, {
-      id: randomUUID().slice(0, 10),
-      type: "SPECIAL_TILE",
-      actorId: player.id,
-      actorName: player.name,
-      targetIds: [player.id],
-      vfxType: "EXPLOSION",
-      affectedTiles: explodedIndices,
-      headline: `BOOM! "${word}" detonated ${explodedIndices.length} cube${explodedIndices.length > 1 ? "s" : ""}!`,
-      detail: "Fresh letter cubes will drop from the sky in 5 seconds!",
-      timestamp: now,
-    });
-  }
-
-  // Wild cubes ("?") work exactly once: after they are forged into a word they are swapped for a
-  // fresh cube that drops in from the sky (crater cubes already refill on their own timer).
-  const spentWilds: number[] = [];
-  for (const tileIdx of resolvedPath) {
-    const t = player.board[tileIdx];
-    if (!t || t.special !== "WILD") continue;
-    t.special = "none";
-    spentWilds.push(tileIdx);
-    if (t.status?.type !== "BLASTED") rollFreshLetter(player, t);
-  }
-  // Wild Rain: while it lasts, every word forged drops one more Wild (?) cube onto the tray (up to its cap)
-  const rain = player.activeEffects.find((e) => e.type === "WILD_RAIN" && e.expiresAt > now);
-  let rainedWild = false;
-  if (rain) {
-    const cap = rain.value ?? 4;
-    const wilds = player.board.filter((t) => t.special === "WILD").length;
-    if (wilds < cap) {
-      const spot = shuffleArray(
-        player.board.filter((t) => t.special === "none" && !t.status),
-        Math.random
-      )[0];
-      if (spot) {
-        spot.special = "WILD";
-        rainedWild = true;
-      }
-    }
-  }
-  // Crater cubes and spent wilds change the tray, so re-solve any active hints against the new letters.
-  if (explodedIndices.length > 0 || spentWilds.length > 0 || rainedWild) {
-    refreshHints(player, now);
-  }
-
-  // Check Special Cube triggers
-  const opponents = getOpponents(room, player.id);
-  const leaderOpp = opponents.sort((a, b) => b.score - a.score)[0];
-
-  if (calc.emberTriggered && leaderOpp) {
-    const hit = applyTileStatuses(leaderOpp, "VOLATILE", 2, 10000, now, Math.random);
-    player.stats.distractionsSent += 1;
-    callbacks.emitEvent(room, {
-      id: randomUUID().slice(0, 10),
-      type: "SPECIAL_TILE",
-      actorId: player.id,
-      actorName: player.name,
-      targetIds: [leaderOpp.id],
-      vfxType: "METEOR",
-      affectedTiles: hit,
-      headline: `${player.name}'s Ember Cube rigged ${leaderOpp.name}'s tray!`,
-      detail: `"${word}" armed ${hit.length} explosive Volatile cubes on ${leaderOpp.name}'s board!`,
-      timestamp: now,
-    });
-  }
-
-  if (calc.frostTriggered && leaderOpp) {
-    const hit = applyTileStatuses(leaderOpp, "FROZEN", 1, 3500, now, Math.random);
-    player.stats.distractionsSent += 1;
-    callbacks.emitEvent(room, {
-      id: randomUUID().slice(0, 10),
-      type: "SPECIAL_TILE",
-      actorId: player.id,
-      actorName: player.name,
-      targetIds: [leaderOpp.id],
-      vfxType: "FROST_NOVA",
-      affectedTiles: hit,
-      headline: `${player.name}'s Frost Cube chilled ${leaderOpp.name}!`,
-      detail: `Froze a cube on ${leaderOpp.name}'s 3D tray!`,
-      timestamp: now,
-    });
-  }
-
-  if (calc.cursedBackfire) {
-    player.shuffleSeq += 1;
-    callbacks.emitEvent(room, {
-      id: randomUUID().slice(0, 10),
-      type: "SPECIAL_TILE",
-      actorId: player.id,
-      actorName: player.name,
-      targetIds: [player.id],
-      vfxType: "QUAKE",
-      headline: `Cursed Cube backfired on ${player.name}!`,
-      detail: "Short 3-letter words trigger the Cursed Cube tremor!",
-      timestamp: now,
-    });
-  }
-
-  // Check Bounty Snare trap on opponents for 6+ letter words
-  if (word.length >= 6 && calc.points > 0) {
-    for (const opp of opponents) {
-      if (opp.armedTrap) {
-        const trapDef = CARD_MAP.get(opp.armedTrap.cardId);
-        if (trapDef?.effectKey === "TRAP_BOUNTY_SNARE") {
-          opp.armedTrap = null;
-          opp.stats.trapsTriggered += 1;
-          const share = Math.round(calc.points * Number(trapDef.params.ratio ?? 0.65));
-          opp.score += share;
-          callbacks.emitEvent(room, {
-            id: randomUUID().slice(0, 10),
-            type: "TRAP_TRIGGERED",
-            actorId: opp.id,
-            actorName: opp.name,
-            targetIds: [opp.id, player.id],
-            trapCardId: trapDef.id,
-            vfxType: "TRAP_FLIP",
-            headline: `TRAP ACTIVATED! ${opp.name}'s Bounty Snare claimed +${share} pts!`,
-            detail: `Copied 65% of ${player.name}'s masterpiece "${word}"!`,
-            timestamp: now,
-          });
-        }
-      }
-    }
-  }
-
-  // Check Vengeance Rune trap if player just overtook prevLeader for #1!
-  if (
-    prevLeader &&
-    prevLeader.id !== player.id &&
-    player.score > prevLeader.score &&
-    prevLeader.armedTrap
-  ) {
-    const trapDef = CARD_MAP.get(prevLeader.armedTrap.cardId);
-    if (trapDef?.effectKey === "TRAP_VENGEANCE") {
-      prevLeader.armedTrap = null;
-      prevLeader.stats.trapsTriggered += 1;
-      const bonus = Number(trapDef.params.bonusScore ?? 55);
-      prevLeader.score += bonus;
-      // Grant 2 Wilds on random cubes
-      const normalTiles = shuffleArray(
-        prevLeader.board.filter((t) => t.special !== "WILD"),
-        Math.random
-      ).slice(0, 2);
-      for (const t of normalTiles) {
-        t.special = "WILD";
-        clearTempSpecial(t);
-      }
-      refreshHints(prevLeader, now);
-      callbacks.emitEvent(room, {
-        id: randomUUID().slice(0, 10),
-        type: "TRAP_TRIGGERED",
-        actorId: prevLeader.id,
-        actorName: prevLeader.name,
-        targetIds: [prevLeader.id],
-        trapCardId: trapDef.id,
-        vfxType: "GOLD_BEAM",
-        headline: `TRAP ACTIVATED! ${prevLeader.name}'s Vengeance Rune fired!`,
-        detail: `Overtaken for 1st place - reclaimed +${bonus} pts & 2 Wild (?) cubes!`,
-        timestamp: now,
-      });
-    }
-  }
-
-  // Combo Distraction Surge Meter!
-  player.surgeMeter = Math.min(100, player.surgeMeter + calc.surgeGain);
-  if (player.surgeMeter >= 100 && opponents.length > 0) {
-    player.surgeMeter = 0;
-    triggerComboDistraction(room, player, opponents, now, callbacks);
-  }
-
-  // Draw random Yu-Gi-Oh Magic Card (+ bonus from RUNE tiles)
-  const hasOpponents = room.players.size > 1;
-  // Card Rot (card 053) blocks the draw for the next words it has charges left for
-  const rotted = Boolean(consumeStatusCharge(player, "CARD_ROT", now));
-  const totalDraws = rotted ? 0 : 1 + calc.bonusCardDraws;
+  const isMagic = rulesetHasSpells(room.config.ruleset);
+  const boardOnly = isBoardOnlyRuleset(room.config.ruleset);
   let primaryDrawn: CardInstance | null = null;
   let totalHandFullBonus = 0;
 
-  for (let d = 0; d < totalDraws; d++) {
-    const def = drawRandomCardDefinition({
-      wordLength: word.length,
-      combo: player.combo,
-      minRarity: calc.guaranteedRarePlus ? 2 : 1,
-      hasOpponents,
-    });
-    const { added, handFullBonus } = giveCardToPlayer(player, def, now);
-    if (d === 0) primaryDrawn = added;
-    totalHandFullBonus += handFullBonus;
-  }
+  if (isMagic) {
+    // Check Exploding Cubes when used (VOLATILE armed bombs + EMBER special cubes -> 5s BLASTED crater -> Sky-Drop refill!)
+    const explodedIndices: number[] = [];
+    for (const tileIdx of resolvedPath) {
+      const t = player.board[tileIdx];
+      if (!t) continue;
+      const isVolatile = t.status?.type === "VOLATILE" && t.status.expiresAt > now;
+      const isEmber = t.special === "EMBER";
+      if (isVolatile || isEmber) {
+        t.status = { type: "BLASTED", expiresAt: now + 5000 };
+        if (isEmber) t.special = "none";
+        explodedIndices.push(tileIdx);
+      }
+    }
+    if (explodedIndices.length > 0) {
+      callbacks.emitEvent(room, {
+        id: randomUUID().slice(0, 10),
+        type: "SPECIAL_TILE",
+        actorId: player.id,
+        actorName: player.name,
+        targetIds: [player.id],
+        vfxType: "EXPLOSION",
+        affectedTiles: explodedIndices,
+        headline: `BOOM! "${word}" detonated ${explodedIndices.length} cube${explodedIndices.length > 1 ? "s" : ""}!`,
+        detail: "Fresh letter cubes will drop from the sky in 5 seconds!",
+        timestamp: now,
+      });
+    }
 
-  // Chaos: the cards just drawn fire right now
-  autoCastHand(room, player, callbacks);
+    // Wild cubes ("?") work exactly once: after they are forged into a word they are swapped for a
+    // fresh cube that drops in from the sky (crater cubes already refill on their own timer).
+    const spentWilds: number[] = [];
+    for (const tileIdx of resolvedPath) {
+      const t = player.board[tileIdx];
+      if (!t || t.special !== "WILD") continue;
+      t.special = "none";
+      spentWilds.push(tileIdx);
+      if (t.status?.type !== "BLASTED") rollFreshLetter(player, t);
+    }
+    // Wild Rain: while it lasts, every word forged drops one more Wild (?) cube onto the tray (up to its cap)
+    const rain = player.activeEffects.find((e) => e.type === "WILD_RAIN" && e.expiresAt > now);
+    let rainedWild = false;
+    if (rain) {
+      const cap = rain.value ?? 4;
+      const wilds = player.board.filter((t) => t.special === "WILD").length;
+      if (wilds < cap) {
+        const spot = shuffleArray(
+          player.board.filter((t) => t.special === "none" && !t.status),
+          Math.random
+        )[0];
+        if (spot) {
+          spot.special = "WILD";
+          rainedWild = true;
+        }
+      }
+    }
+    // Crater cubes and spent wilds change the tray, so re-solve any active hints against the new letters.
+    if (explodedIndices.length > 0 || spentWilds.length > 0 || rainedWild) {
+      refreshHints(player, now);
+    }
+
+    // Check Special Cube triggers
+    const opponents = getOpponents(room, player.id);
+    const leaderOpp = opponents.sort((a, b) => b.score - a.score)[0];
+
+    if (calc.emberTriggered && leaderOpp) {
+      const hit = applyTileStatuses(leaderOpp, "VOLATILE", 2, 10000, now, Math.random);
+      player.stats.distractionsSent += 1;
+      callbacks.emitEvent(room, {
+        id: randomUUID().slice(0, 10),
+        type: "SPECIAL_TILE",
+        actorId: player.id,
+        actorName: player.name,
+        targetIds: [leaderOpp.id],
+        vfxType: "METEOR",
+        affectedTiles: hit,
+        headline: `${player.name}'s Ember Cube rigged ${leaderOpp.name}'s tray!`,
+        detail: `"${word}" armed ${hit.length} explosive Volatile cubes on ${leaderOpp.name}'s board!`,
+        timestamp: now,
+      });
+    }
+
+    if (calc.frostTriggered && leaderOpp) {
+      const hit = applyTileStatuses(leaderOpp, "FROZEN", 1, 3500, now, Math.random);
+      player.stats.distractionsSent += 1;
+      callbacks.emitEvent(room, {
+        id: randomUUID().slice(0, 10),
+        type: "SPECIAL_TILE",
+        actorId: player.id,
+        actorName: player.name,
+        targetIds: [leaderOpp.id],
+        vfxType: "FROST_NOVA",
+        affectedTiles: hit,
+        headline: `${player.name}'s Frost Cube chilled ${leaderOpp.name}!`,
+        detail: `Froze a cube on ${leaderOpp.name}'s 3D tray!`,
+        timestamp: now,
+      });
+    }
+
+    if (calc.cursedBackfire) {
+      player.shuffleSeq += 1;
+      callbacks.emitEvent(room, {
+        id: randomUUID().slice(0, 10),
+        type: "SPECIAL_TILE",
+        actorId: player.id,
+        actorName: player.name,
+        targetIds: [player.id],
+        vfxType: "QUAKE",
+        headline: `Cursed Cube backfired on ${player.name}!`,
+        detail: "Short 3-letter words trigger the Cursed Cube tremor!",
+        timestamp: now,
+      });
+    }
+
+    // Check Bounty Snare trap on opponents for 6+ letter words
+    if (word.length >= 6 && calc.points > 0) {
+      for (const opp of opponents) {
+        if (opp.armedTrap) {
+          const trapDef = CARD_MAP.get(opp.armedTrap.cardId);
+          if (trapDef?.effectKey === "TRAP_BOUNTY_SNARE") {
+            opp.armedTrap = null;
+            opp.stats.trapsTriggered += 1;
+            const share = Math.round(calc.points * Number(trapDef.params.ratio ?? 0.65));
+            opp.score += share;
+            callbacks.emitEvent(room, {
+              id: randomUUID().slice(0, 10),
+              type: "TRAP_TRIGGERED",
+              actorId: opp.id,
+              actorName: opp.name,
+              targetIds: [opp.id, player.id],
+              trapCardId: trapDef.id,
+              vfxType: "TRAP_FLIP",
+              headline: `TRAP ACTIVATED! ${opp.name}'s Bounty Snare claimed +${share} pts!`,
+              detail: `Copied 65% of ${player.name}'s masterpiece "${word}"!`,
+              timestamp: now,
+            });
+          }
+        }
+      }
+    }
+
+    // Check Vengeance Rune trap if player just overtook prevLeader for #1!
+    if (
+      prevLeader &&
+      prevLeader.id !== player.id &&
+      player.score > prevLeader.score &&
+      prevLeader.armedTrap
+    ) {
+      const trapDef = CARD_MAP.get(prevLeader.armedTrap.cardId);
+      if (trapDef?.effectKey === "TRAP_VENGEANCE") {
+        prevLeader.armedTrap = null;
+        prevLeader.stats.trapsTriggered += 1;
+        const bonus = Number(trapDef.params.bonusScore ?? 55);
+        prevLeader.score += bonus;
+        // Grant 2 Wilds on random cubes
+        const normalTiles = shuffleArray(
+          prevLeader.board.filter((t) => t.special !== "WILD"),
+          Math.random
+        ).slice(0, 2);
+        for (const t of normalTiles) {
+          t.special = "WILD";
+          clearTempSpecial(t);
+        }
+        refreshHints(prevLeader, now);
+        callbacks.emitEvent(room, {
+          id: randomUUID().slice(0, 10),
+          type: "TRAP_TRIGGERED",
+          actorId: prevLeader.id,
+          actorName: prevLeader.name,
+          targetIds: [prevLeader.id],
+          trapCardId: trapDef.id,
+          vfxType: "GOLD_BEAM",
+          headline: `TRAP ACTIVATED! ${prevLeader.name}'s Vengeance Rune fired!`,
+          detail: `Overtaken for 1st place - reclaimed +${bonus} pts & 2 Wild (?) cubes!`,
+          timestamp: now,
+        });
+      }
+    }
+
+    // Combo Distraction Surge Meter!
+    player.surgeMeter = Math.min(100, player.surgeMeter + calc.surgeGain);
+    if (player.surgeMeter >= 100 && opponents.length > 0) {
+      player.surgeMeter = 0;
+      triggerComboDistraction(room, player, opponents, now, callbacks);
+    }
+
+    // Draw random Yu-Gi-Oh Magic Card (+ bonus from RUNE tiles)
+    const hasOpponents = room.players.size > 1;
+    // Card Rot (card 053) blocks the draw for the next words it has charges left for
+    const rotted = Boolean(consumeStatusCharge(player, "CARD_ROT", now));
+    const totalDraws = rotted ? 0 : 1 + calc.bonusCardDraws;
+
+    for (let d = 0; d < totalDraws; d++) {
+      const def = drawRandomCardDefinition({
+        wordLength: word.length,
+        combo: player.combo,
+        minRarity: calc.guaranteedRarePlus ? 2 : 1,
+        hasOpponents,
+        boardOnly,
+      });
+      const { added, handFullBonus } = giveCardToPlayer(player, def, now, boardOnly);
+      if (d === 0) primaryDrawn = added;
+      totalHandFullBonus += handFullBonus;
+    }
+
+    // Chaos: the cards just drawn fire right now
+    autoCastHand(room, player, callbacks);
+  }
 
   callbacks.broadcastRoom(room);
   callbacks.broadcastAllPrivates(room);
@@ -705,7 +838,8 @@ function triggerComboDistraction(
       opp.shuffleSeq += 1;
       refreshHints(opp, now);
     }
-    const take = Math.min(15, leader.score);
+    // Board Chaos never moves points: the overload only shakes the trays
+    const take = isBoardOnlyRuleset(room.config.ruleset) ? 0 : Math.min(15, leader.score);
     leader.score -= take;
     actor.score += take;
     callbacks.emitEvent(room, {
@@ -716,7 +850,10 @@ function triggerComboDistraction(
       targetIds: opponents.map((o) => o.id),
       vfxType: "QUAKE",
       headline: `FACTORY OVERLOAD! ${actor.name}'s ${actor.combo}x combo shook ALL rivals!`,
-      detail: `All rival boards scrambled & siphoned ${take} pts from ${leader.name}!`,
+      detail:
+        take > 0
+          ? `All rival boards scrambled & siphoned ${take} pts from ${leader.name}!`
+          : "Every rival tray was shaken to pieces!",
       timestamp: now,
     });
   } else if (actor.combo >= 4) {
@@ -763,6 +900,9 @@ export function castCard(
   targetPlayerId: string | undefined,
   callbacks: EngineCallbacks
 ): CardCastAck {
+  if (room.config.ruleset === "CLASSIC") {
+    return { ok: false, reason: "Spells are disabled in Classic mode." };
+  }
   if (room.phase !== "PLAYING") {
     return { ok: false, reason: "Match is not active." };
   }
@@ -858,9 +998,87 @@ export function finishMatch(
   };
 
   room.lastResults = results;
+  if (room.config.mode === "MULTIPLAYER") {
+    for (const p of room.players.values()) {
+      if (!p.isBot && p.connected) p.viewingResults = true;
+    }
+    const winner = rankings[0];
+    const summaryText = winner
+      ? `${winner.name} won the match with ${winner.score.toLocaleString()} pts!`
+      : "Match finished!";
+    const sysMsg = appendRoomChat(room, {
+      id: randomUUID().slice(0, 10),
+      kind: "SYSTEM",
+      text: summaryText,
+      timestamp: Date.now(),
+    });
+    callbacks.emitChat?.(room, sysMsg);
+  }
   callbacks.broadcastRoom(room);
   callbacks.emitResults(room, results);
   return results;
+}
+
+export function returnToLobby(
+  room: ServerRoom,
+  playerId: string,
+  callbacks: EngineCallbacks
+): RoomReturnAck {
+  if (room.config.mode !== "MULTIPLAYER") {
+    return { ok: false, error: "Only multiplayer rooms can return to the room." };
+  }
+  if (room.phase === "COUNTDOWN" || room.phase === "PLAYING") {
+    return { ok: false, error: "Match is currently in progress." };
+  }
+  const player = room.players.get(playerId);
+  if (!player) {
+    return { ok: false, error: "Player not found." };
+  }
+
+  player.viewingResults = false;
+
+  if (room.phase === "FINISHED") {
+    stopRoomTimers(room, callbacks);
+    room.phase = "LOBBY";
+    room.countdownEndsAt = null;
+    room.matchEndsAt = null;
+    room.lastResults = null;
+
+    // Remove players who disconnected mid-match so the room lobby stays clean
+    for (const [id, p] of Array.from(room.players.entries())) {
+      if (!p.isBot && !p.connected) {
+        room.players.delete(id);
+        room.playerOrder = room.playerOrder.filter((pid) => pid !== id);
+      }
+    }
+
+    // Ensure a connected human still holds host after pruning
+    const humans = room.playerOrder
+      .map((id) => room.players.get(id))
+      .filter((p): p is ServerPlayer => Boolean(p && !p.isBot && p.connected));
+    if (humans.length > 0 && !humans.some((p) => p.isHost)) {
+      humans[0].isHost = true;
+    }
+
+    for (const p of room.players.values()) {
+      p.score = 0;
+      p.combo = 0;
+      p.comboExpiresAt = 0;
+      p.surgeMeter = 0;
+      p.hand = [];
+      p.armedTrap = null;
+      p.foundWords = [];
+      p.foundWordSet = new Set();
+      p.activeEffects = [];
+      p.oracleHintPath = null;
+      p.oracleHintWord = null;
+      p.hintWords = [];
+      p.stats = createEmptyStats();
+    }
+  }
+
+  callbacks.broadcastRoom(room);
+  return { ok: true };
 }
 
 function getOpponents(room: ServerRoom, actorId: string): ServerPlayer[] {

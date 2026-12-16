@@ -33,12 +33,15 @@ import {
   PITCH,
   REST_Y,
   TONE_COLOR,
+  cellCenter,
   damp,
   easeOutCubic,
   hash01,
-  tilePos,
   type PathTone,
 } from "./constants";
+
+/** Cube-wide chaos looks (Jelly Cubes, Disco Fever, Chubby Cubes) that a relic puts on every cube at once. */
+export type CubeFx = "JELLY" | "DISCO" | "CHUBBY" | "WAVE" | "SPIN" | "TINY" | "DUCK" | "ROCK" | null;
 
 // Full chunky 1:1:1 beveled 3D die geometry (shared across all 25 dice)
 const boxGeo = new RoundedBoxGeometry(CUBE, CUBE, CUBE, 4, 0.12);
@@ -127,6 +130,11 @@ function pickSideLetters(
 
 interface LetterCubeProps {
   tile: BoardTile;
+  /** Side length of the tray (5 for a classic board, 2 to 10 while a chaos relic has resized it). */
+  size: number;
+  /** True when the cubes were just rebuilt for a new tray size: they fall in from the sky instead of popping in. */
+  entrance: boolean;
+  cubeFx: CubeFx;
   litIndex: number; // 0-based order in path or -1
   tone: PathTone;
   shuffleSeq: number;
@@ -140,6 +148,9 @@ interface LetterCubeProps {
 
 function LetterCubeImpl({
   tile,
+  size,
+  entrance,
+  cubeFx,
   litIndex,
   tone,
   shuffleSeq,
@@ -169,7 +180,7 @@ function LetterCubeImpl({
 
   const idx = tile.index;
   const isVowel = (VOWELS as readonly string[]).includes(tile.letter);
-  const [bx, , bz] = tilePos(idx);
+  const [bx, , bz] = cellCenter(idx, size);
   const skyDropSeq = tile.skyDropSeq ?? 0;
 
   const liveStatus =
@@ -197,8 +208,9 @@ function LetterCubeImpl({
     shakeStart: -1,
     seenSeq: shuffleSeq,
     seenSkyDrop: skyDropSeq,
-    skyDropStart: -1,
+    skyDropStart: entrance ? -2 : -1,
     landPlayed: false,
+    chub: 0,
     wasBlasted: blasted,
     explodeStart: -1,
     lit: -1,
@@ -407,7 +419,8 @@ function LetterCubeImpl({
         // Tactile slam bounce + squash-and-stretch + landing impact dust ring!
         if (!s.landPlayed) {
           s.landPlayed = true;
-          soundEngine.playCubeLand();
+          // a 10x10 tray lands a hundred cubes at once: only some of them make a sound
+          if (size <= 5 || idx % Math.ceil((size * size) / 12) === 0) soundEngine.playCubeLand();
         }
         const b = (u - 0.62) / 0.38;
         const rebound = Math.abs(Math.sin(b * Math.PI * 2)) * (1 - b) * 0.44;
@@ -553,6 +566,47 @@ function LetterCubeImpl({
     const targetScale = s.lit >= 0 ? 1.06 : 1;
     s.scale = damp(s.scale, targetScale, 18, dt);
 
+    // ── Chaos looks that touch every cube ──
+    s.chub = damp(s.chub, cubeFx === "CHUBBY" ? 1 : 0, 5, dt);
+    if (s.chub > 0.001) {
+      const swell = 1 + 0.3 * s.chub;
+      sx *= swell;
+      sy *= swell;
+      sz *= swell;
+      y += 0.13 * s.chub;
+    }
+    if (cubeFx === "TINY") {
+      sx *= 0.5;
+      sy *= 0.5;
+      sz *= 0.5;
+      y -= 0.11;
+    } else if (cubeFx === "WAVE") {
+      // A crest rolls diagonally across the tray and every cube it passes hops
+      const crest = Math.sin(t * 3.2 - (idx % size) * 0.7 - Math.floor(idx / size) * 0.7);
+      y += Math.pow(Math.max(0, crest), 3) * 0.55;
+    } else if (cubeFx === "SPIN") {
+      ry += t * 3.4 + idx * 0.4;
+    } else if (cubeFx === "DUCK") {
+      // Each cube sinks into the tray and pops back up, one after another
+      const phase = (t * 0.9 + idx * 0.37) % 2;
+      const hidden = phase < 0.9 ? Math.sin((phase / 0.9) * Math.PI) : 0;
+      y -= hidden * 0.62;
+      const s2 = 1 - hidden * 0.35;
+      sx *= s2;
+      sz *= s2;
+    } else if (cubeFx === "ROCK") {
+      rx += Math.sin(t * 4.4 + idx * 1.7) * 0.32;
+      rz += Math.cos(t * 3.7 + idx * 2.3) * 0.32;
+    }
+    if (cubeFx === "JELLY") {
+      const w = Math.sin(t * 9 + idx * 1.3);
+      sx *= 1 + w * 0.1;
+      sy *= 1 - w * 0.13;
+      sz *= 1 + Math.cos(t * 8.2 + idx) * 0.1;
+      rx += Math.sin(t * 6.4 + idx * 0.7) * 0.07;
+      rz += Math.cos(t * 5.9 + idx * 1.1) * 0.07;
+    }
+
     g.position.set(bx + ox, y + s.pop, bz + oz);
     g.rotation.set(rx, ry, rz);
     g.scale.set(s.scale * sx, s.scale * sy, s.scale * sz);
@@ -618,6 +672,13 @@ function LetterCubeImpl({
         m.color.copy(WHITE);
         m.emissive.copy(BLACK);
         m.emissiveIntensity = 0;
+      }
+
+      // Disco Fever: every plain cube cycles through the rainbow
+      if (cubeFx === "DISCO" && s.lit < 0 && !disabled && s.seal < 0.04) {
+        m.color.copy(WHITE);
+        m.emissive.setHSL((t * 0.45 + idx * 0.083) % 1, 0.95, 0.52);
+        m.emissiveIntensity = 0.34 + Math.sin(t * 8 + idx) * 0.1;
       }
 
       // a warded cube is also dulled, as if a violet glaze had settled over the ceramic

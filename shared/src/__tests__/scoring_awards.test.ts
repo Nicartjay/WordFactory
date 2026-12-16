@@ -104,4 +104,14 @@ describe("Scoring & MVP Superlative Awards", () => {
     expect(byId.get("combo_demon")?.playerId).toBe("p1");
     expect(byId.get("untouchable")?.playerId).toBe("p1");
   });
+
+  it("generates pure plain letter cubes in CLASSIC ruleset and special cubes in MAGIC ruleset", () => {
+    const classicBoard = generateBoard(1234, "MAYHEM", "CLASSIC");
+    expect(classicBoard).toHaveLength(25);
+    expect(classicBoard.every((t) => t.special === "none" && t.status === null)).toBe(true);
+
+    const magicBoard = generateBoard(1234, "ARCANE", "MAGIC");
+    expect(magicBoard).toHaveLength(25);
+    expect(magicBoard.some((t) => t.special !== "none")).toBe(true);
+  });
 });

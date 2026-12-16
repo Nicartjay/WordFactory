@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  ArrowLeft,
+  MessageSquare,
   RotateCcw,
   Home,
   Trophy,
@@ -44,7 +46,9 @@ export function ResultsCeremony() {
   const results = useGameStore((s) => s.results);
   const playerId = useGameStore((s) => s.playerId);
   const room = useGameStore((s) => s.room);
+  const unreadChatCount = useGameStore((s) => s.unreadChatCount);
   const rematch = useGameStore((s) => s.rematch);
+  const returnToRoom = useGameStore((s) => s.returnToRoom);
   const leaveRoom = useGameStore((s) => s.leaveRoom);
 
   const [tab, setTab] = useState<"AWARDS" | "WORDS" | "MISSED">("AWARDS");
@@ -71,6 +75,8 @@ export function ResultsCeremony() {
   const winner = results.rankings[0];
   const me = room?.players.find((p) => p.id === playerId);
   const isHost = Boolean(me?.isHost);
+  const isMultiplayerRoom = room?.config.mode === "MULTIPLAYER";
+  const isClassic = room?.config.ruleset === "CLASSIC";
   const mySummary = results.rankings.find((r) => r.id === playerId);
 
   return (
@@ -98,7 +104,7 @@ export function ResultsCeremony() {
             {/* Golden Ceremony Header */}
             <div className="awf-wood px-5 py-3.5 border-b border-[#c9a25a]/50 text-amber-100 text-center">
               <div className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
-                <Trophy className="w-3.5 h-3.5" /> Final results
+                <Trophy className="w-3.5 h-3.5" /> Final results{room ? ` • ${isClassic ? "Classic" : room.config.ruleset === "BOARD_CHAOS" ? "Board Chaos" : "Magic"}` : ""}
               </div>
               {winner && (
                 <WinnerVictoryBanner
@@ -176,7 +182,8 @@ export function ResultsCeremony() {
                             {p.name} {isMe && <span className="text-emerald-700 text-xs">(You)</span>}
                           </div>
                           <div className="text-[10.5px] text-[#786A5B]">
-                            {p.stats.wordsFound} words • {p.stats.magicCast} spells • Best:{" "}
+                            {p.stats.wordsFound} words
+                            {!isClassic && ` • ${p.stats.magicCast} spells`} • Best:{" "}
                             <span className="font-mono-num font-bold">
                               {p.stats.bestWord || "—"}
                             </span>
@@ -291,7 +298,20 @@ export function ResultsCeremony() {
             <Home className="w-4 h-4" /> Menu
           </button>
 
-          {isHost ? (
+          {isMultiplayerRoom ? (
+            <button
+              type="button"
+              onClick={returnToRoom}
+              className="flex-1 py-3 px-5 rounded-lg bg-[#c4841d] hover:bg-[#b87a18] border-b-[4px] border-[#7e520d] text-[#fffdf8] font-display font-extrabold text-sm tracking-wider active:translate-y-[2px] active:border-b-[2px] transition-all flex items-center justify-center gap-2"
+            >
+              <ArrowLeft className="w-4 h-4" /> Back to room
+              {unreadChatCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#241e1a] px-2 py-0.5 font-sans text-[11px] font-bold text-amber-200">
+                  <MessageSquare className="w-3 h-3" /> {unreadChatCount}
+                </span>
+              )}
+            </button>
+          ) : isHost ? (
             <button
               type="button"
               onClick={rematch}

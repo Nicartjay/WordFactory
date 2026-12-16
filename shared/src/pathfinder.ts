@@ -43,7 +43,7 @@ export function areTilesConnected(a: BoardTile, b: BoardTile): boolean {
   const dr = Math.abs(a.row - b.row);
   const dc = Math.abs(a.col - b.col);
   if (dr <= 1 && dc <= 1) return true;
-  // Linked Portals connect across the entire 5x5 tray!
+  // Linked Portals connect across the entire tray, whatever its size!
   if (a.special === "PORTAL" && b.special === "PORTAL") return true;
   return false;
 }
@@ -89,7 +89,8 @@ export function findBestWordPath(
   allowPartialPrefix = false
 ): PathMatchResult | null {
   const target = rawWord.trim().toUpperCase().replace(/[^A-Z]/g, "");
-  if (!target.length || board.length !== 25) return null;
+  if (!target.length || board.length < 1) return null;
+  const tileCount = board.length;
 
   const now = options.now ?? Date.now();
   const allowSkip = Boolean(options.allowQuantumSkip);
@@ -99,7 +100,7 @@ export function findBestWordPath(
   let nodesVisited = 0;
   const MAX_NODES = 12000;
 
-  const visited = new Uint8Array(25);
+  const visited = new Uint8Array(tileCount);
   const currentPath: number[] = [];
 
   function evaluatePathScore(path: number[]): number {
@@ -132,7 +133,7 @@ export function findBestWordPath(
       return;
     }
 
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < tileCount; i++) {
       if (visited[i]) continue;
       const tile = board[i];
       if (!ignoreLocks && isTileLocked(tile, now)) continue;
@@ -186,14 +187,14 @@ export function validateExplicitPath(
   word: string,
   options: PathfindOptions = {}
 ): boolean {
-  if (!path.length || board.length !== 25) return false;
+  if (!path.length || board.length < 1) return false;
   const now = options.now ?? Date.now();
   const seen = new Set<number>();
   let usedSkip = false;
 
   for (let i = 0; i < path.length; i++) {
     const idx = path[i];
-    if (idx < 0 || idx >= 25 || seen.has(idx)) return false;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= board.length || seen.has(idx)) return false;
     seen.add(idx);
 
     const tile = board[idx];
@@ -262,13 +263,14 @@ export function solveBoardWords(
   const respectLocks = options.respectLocks ?? false;
 
   const found = new Map<string, { path: number[]; points: number }>();
-  const visited = new Uint8Array(25);
+  const tileCount = board.length;
+  const visited = new Uint8Array(tileCount);
   const path: number[] = [];
 
   // Precompute adjacency list for fast DFS
-  const adj: number[][] = Array.from({ length: 25 }, (_, i) => {
+  const adj: number[][] = Array.from({ length: tileCount }, (_, i) => {
     const list: number[] = [];
-    for (let j = 0; j < 25; j++) {
+    for (let j = 0; j < tileCount; j++) {
       if (i !== j && areTilesConnected(board[i], board[j])) {
         list.push(j);
       }
@@ -349,7 +351,7 @@ export function solveBoardWords(
     visited[idx] = 0;
   }
 
-  for (let i = 0; i < 25; i++) {
+  for (let i = 0; i < tileCount; i++) {
     stepIntoNode(i, trie.root, "");
   }
 

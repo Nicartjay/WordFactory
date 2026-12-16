@@ -8,10 +8,13 @@ import type {
   PlayerPrivateState,
   PlayerPublicState,
   PlayerStats,
+  RoomChatMessage,
   RoomConfig,
   RoomPublicState,
   SubmittedWord,
 } from "@wordfactory/shared";
+
+export const MAX_ROOM_CHAT_HISTORY = 80;
 
 export interface ServerPlayer {
   id: string;
@@ -22,6 +25,7 @@ export interface ServerPlayer {
   botDifficulty?: BotDifficulty;
   isHost: boolean;
   connected: boolean;
+  viewingResults: boolean;
   score: number;
   combo: number;
   comboExpiresAt: number;
@@ -52,7 +56,19 @@ export interface ServerRoom {
   tickInterval: ReturnType<typeof setInterval> | null;
   botTimers: Map<string, ReturnType<typeof setTimeout>>;
   lastResults: MatchResults | null;
+  chatMessages: RoomChatMessage[];
   createdAt: number;
+}
+
+export function appendRoomChat(
+  room: ServerRoom,
+  message: RoomChatMessage
+): RoomChatMessage {
+  room.chatMessages.push(message);
+  if (room.chatMessages.length > MAX_ROOM_CHAT_HISTORY) {
+    room.chatMessages.splice(0, room.chatMessages.length - MAX_ROOM_CHAT_HISTORY);
+  }
+  return message;
 }
 
 export function createEmptyStats(): PlayerStats {
@@ -83,6 +99,7 @@ export function toPublicPlayer(
     botDifficulty: p.botDifficulty,
     isHost: p.isHost,
     connected: p.connected,
+    viewingResults: p.viewingResults,
     score: p.score,
     combo: p.combo,
     comboExpiresAt: p.comboExpiresAt,

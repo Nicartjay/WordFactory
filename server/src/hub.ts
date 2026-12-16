@@ -6,11 +6,13 @@ import {
   type ChaosLevel,
   type GameMode,
   type RoomConfig,
+  type Ruleset,
   type WireRequest,
 } from "@wordfactory/shared";
 import { startRoomBots, stopRoomBots } from "./botEngine.js";
 import {
   castCard,
+  returnToLobby,
   startMatch,
   submitWord,
   toPrivatePlayer,
@@ -19,7 +21,7 @@ import {
 } from "./gameEngine.js";
 import { RoomManager } from "./roomManager.js";
 import { randomUUID } from "./ids.js";
-import type { ServerRoom } from "./stateTypes.js";
+import { appendRoomChat, type ServerRoom } from "./stateTypes.js";
 
 /**
  * The game server without any network code. A host (the Node server, or the Cloudflare Durable
@@ -44,6 +46,7 @@ interface ConnState {
   tokens: number;
   tokensAt: number;
   lastSeen: number;
+  chatTimestamps: number[];
 }
 
 /**
@@ -57,10 +60,14 @@ export const CLOSE_FULL = 4013;
 const BUCKET_CAPACITY = 80;
 const BUCKET_REFILL_PER_SECOND = 40;
 const SWEEP_EVERY_MS = 15_000;
+const CHAT_MAX_LEN = 200;
+const CHAT_WINDOW_MS = 5_000;
+const CHAT_MAX_PER_WINDOW = 8;
 
 const MODES: readonly GameMode[] = ["SOLO_ARCADE", "SOLO_BOTS", "MULTIPLAYER"];
 const DIFFICULTIES: readonly BotDifficulty[] = ["APPRENTICE", "ARCHMAGE", "CHAOS"];
 const CHAOS_LEVELS: readonly ChaosLevel[] = ["CLASSIC", "ARCANE", "MAYHEM"];
+const RULESETS: readonly Ruleset[] = ["CLASSIC", "MAGIC", "BOARD_CHAOS"];
 const DURATIONS: readonly RoomConfig["durationSeconds"][] = [90, 120, 180];
 const MIN_LENGTHS: readonly RoomConfig["minWordLength"][] = [3, 4];
 
@@ -86,14 +93,19 @@ function cleanConfig(raw: unknown): Partial<RoomConfig> {
   if (minLen !== undefined) out.minWordLength = minLen;
   const chaos = oneOf(CHAOS_LEVELS, raw.chaosLevel);
   if (chaos !== undefined) out.chaosLevel = chaos;
+  const ruleset = oneOf(RULESETS, raw.ruleset);
+  if (ruleset !== undefined) out.ruleset = ruleset;
   return out;
 }
+
+/** The biggest tray a chaos card can build is 10 x 10; the engine checks the path against the real board. */
+const MAX_TRAY_CUBES = 100;
 
 function cleanPath(raw: unknown): number[] | undefined {
   if (!Array.isArray(raw) || raw.length > 40) return undefined;
   const path: number[] = [];
   for (const n of raw) {
-    if (!Number.isInteger(n) || n < 0 || n > 24) return undefined;
+    if (!Number.isInteger(n) || n < 0 || n >= MAX_TRAY_CUBES) return undefined;
     path.push(n as number);
   }
   return path;
@@ -137,6 +149,9 @@ export function createGameHub(options: GameHubOptions = {}) {
     emitEvent(room, event) {
       sendToRoom(room, encodeMessage({ e: "game:event", d: event }));
     },
+    emitChat(room, message) {
+      sendToRoom(room, encodeMessage({ e: "room:chat", d: message }));
+    },
     notifyClearInput(room, playerId, reason) {
       const target = room.players.get(playerId);
       sendTo(target?.socketId ?? null, encodeMessage({ e: "game:clearInput", d: { reason } }));
@@ -152,9 +167,29 @@ export function createGameHub(options: GameHubOptions = {}) {
     },
   };
 
+  function sendChatHistory(connId: string, room: ServerRoom): void {
+    sendTo(connId, encodeMessage({ e: "room:chatHistory", d: { messages: room.chatMessages } }));
+  }
+
+  function postSystemChat(room: ServerRoom, messageText: string): void {
+    const msg = appendRoomChat(room, {
+      id: randomUUID().slice(0, 10),
+      kind: "SYSTEM",
+      text: messageText,
+      timestamp: Date.now(),
+    });
+    callbacks.emitChat?.(room, msg);
+  }
+
   function leaveCurrentRoom(connId: string): void {
+    const leaving = roomManager.getPlayerContext(connId);
     const prev = roomManager.leaveSocket(connId, callbacks);
-    if (prev) callbacks.broadcastRoom(prev);
+    if (prev) {
+      callbacks.broadcastRoom(prev);
+      if (leaving && prev.config.mode === "MULTIPLAYER") {
+        postSystemChat(prev, `${leaving.player.name} left the room.`);
+      }
+    }
   }
 
   function handle(connId: string, req: WireRequest): void {
@@ -189,6 +224,7 @@ export function createGameHub(options: GameHubOptions = {}) {
         reply({ ok: true, roomCode: room.code, playerId: player.id });
         callbacks.broadcastRoom(room);
         callbacks.sendPrivate(room, player);
+        sendChatHistory(connId, room);
         return;
       }
 
@@ -213,6 +249,10 @@ export function createGameHub(options: GameHubOptions = {}) {
         reply({ ok: true, roomCode: result.room.code, playerId: result.player.id });
         callbacks.broadcastRoom(result.room);
         callbacks.sendPrivate(result.room, result.player);
+        sendChatHistory(connId, result.room);
+        if (result.room.config.mode === "MULTIPLAYER") {
+          postSystemChat(result.room, `${result.player.name} joined the room.`);
+        }
         return;
       }
 
@@ -254,6 +294,59 @@ export function createGameHub(options: GameHubOptions = {}) {
         const ctx = roomManager.getPlayerContext(connId);
         if (!ctx || !ctx.player.isHost) return;
         startMatch(ctx.room, callbacks);
+        return;
+      }
+
+      case "room:returnToLobby": {
+        const ctx = roomManager.getPlayerContext(connId);
+        if (!ctx) {
+          reply({ ok: false, error: "Not in a room." });
+          return;
+        }
+        reply(returnToLobby(ctx.room, ctx.player.id, callbacks));
+        return;
+      }
+
+      case "room:sendChat": {
+        const ctx = roomManager.getPlayerContext(connId);
+        if (!ctx) {
+          reply({ ok: false, error: "Not in a room." });
+          return;
+        }
+        if (typeof payload.text !== "string") {
+          reply({ ok: false, error: "Invalid message." });
+          return;
+        }
+        const cleaned = payload.text
+          .replace(/[\r\n\t]+/g, " ")
+          .replace(/[\u0000-\u001f\u007f]/g, "")
+          .trim()
+          .slice(0, CHAT_MAX_LEN);
+        if (!cleaned) {
+          reply({ ok: false, error: "Message cannot be empty." });
+          return;
+        }
+        const state = connections.get(connId);
+        const now = Date.now();
+        if (state) {
+          state.chatTimestamps = state.chatTimestamps.filter((t) => now - t < CHAT_WINDOW_MS);
+          if (state.chatTimestamps.length >= CHAT_MAX_PER_WINDOW) {
+            reply({ ok: false, error: "Slow down — sending messages too fast." });
+            return;
+          }
+          state.chatTimestamps.push(now);
+        }
+        const msg = appendRoomChat(ctx.room, {
+          id: randomUUID().slice(0, 10),
+          kind: "USER",
+          playerId: ctx.player.id,
+          playerName: ctx.player.name,
+          avatar: ctx.player.avatar,
+          text: cleaned,
+          timestamp: now,
+        });
+        callbacks.emitChat?.(ctx.room, msg);
+        reply({ ok: true });
         return;
       }
 
@@ -317,8 +410,14 @@ export function createGameHub(options: GameHubOptions = {}) {
 
   function close(connId: string): void {
     if (!connections.delete(connId)) return;
+    const leaving = roomManager.getPlayerContext(connId);
     const room = roomManager.leaveSocket(connId, callbacks);
-    if (room) callbacks.broadcastRoom(room);
+    if (room) {
+      callbacks.broadcastRoom(room);
+      if (leaving && room.config.mode === "MULTIPLAYER") {
+        postSystemChat(room, `${leaving.player.name} left the room.`);
+      }
+    }
     if (connections.size === 0 && sweeper !== null) {
       clearInterval(sweeper);
       sweeper = null;
@@ -345,7 +444,13 @@ export function createGameHub(options: GameHubOptions = {}) {
       }
       const id = randomUUID();
       const now = Date.now();
-      connections.set(id, { conn, tokens: BUCKET_CAPACITY, tokensAt: now, lastSeen: now });
+      connections.set(id, {
+        conn,
+        tokens: BUCKET_CAPACITY,
+        tokensAt: now,
+        lastSeen: now,
+        chatTimestamps: [],
+      });
       if (sweeper === null) {
         sweeper = setInterval(() => sweepIdle(), SWEEP_EVERY_MS);
         (sweeper as { unref?: () => void }).unref?.();

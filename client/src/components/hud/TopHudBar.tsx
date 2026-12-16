@@ -28,6 +28,7 @@ export function TopHudBar({ compact }: TopHudBarProps) {
 
   if (!room) return null;
 
+  const isClassic = room.config.ruleset === "CLASSIC";
   const me = room.players.find((p) => p.id === playerId);
   const opponents = room.players
     .filter((p) => p.id !== playerId)
@@ -79,7 +80,7 @@ export function TopHudBar({ compact }: TopHudBarProps) {
             </span>
           </div>
 
-          {me?.hasArmedTrap && (
+          {!isClassic && me?.hasArmedTrap && (
             <div
               className="flex items-center gap-1 rounded-lg border border-fuchsia-300/70 bg-[#3b0764] px-1.5 py-0.5 text-[10px] font-extrabold text-fuchsia-100"
               title="Your face-down trap is set. It springs on its own when a rival aims a curse at you."
@@ -87,6 +88,18 @@ export function TopHudBar({ compact }: TopHudBarProps) {
               <span className="h-2.5 w-2 rounded-[1px] border border-fuchsia-200 bg-fuchsia-500" aria-hidden="true" />
               Trap set
             </div>
+          )}
+
+          {room.config.ruleset === "BOARD_CHAOS" && (
+            <span className="hidden sm:inline-flex items-center rounded-md border border-[#b98ad0]/50 bg-[#2a1233]/80 px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider text-[#e6cdf2]">
+              Board Chaos
+            </span>
+          )}
+
+          {isClassic && (
+            <span className="hidden sm:inline-flex items-center rounded-md border border-[#c9a25a]/40 bg-[#120b06]/80 px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider text-[#e6d3a6]">
+              Classic
+            </span>
           )}
 
           {(me?.combo ?? 0) >= 2 && (
@@ -97,9 +110,23 @@ export function TopHudBar({ compact }: TopHudBarProps) {
           )}
         </div>
 
-        {/* Center: Compact Opponent Target Pills */}
+        {/* Center: Compact Opponent Pills */}
         <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar px-1">
           {opponents.map((opp) => {
+            if (isClassic) {
+              return (
+                <div
+                  key={opp.id}
+                  className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-lg text-[10.5px] sm:text-[11px] font-bold shrink-0 border bg-[#f6eedd] border-[#d9c7a3] text-[#3d3228]"
+                >
+                  <WizardAvatar avatar={opp.avatar} size="xs" />
+                  <span className="hidden sm:inline max-w-[60px] truncate">
+                    {opp.name}
+                  </span>
+                  <span className="font-mono-num font-extrabold">{opp.score}</span>
+                </div>
+              );
+            }
             const isTarget = selectedTargetId === opp.id;
             return (
               <button
@@ -133,7 +160,7 @@ export function TopHudBar({ compact }: TopHudBarProps) {
           })}
           {opponents.length === 0 && (
             <span className="text-[11px] font-semibold text-[#d9c7a3] truncate mx-auto">
-              Solo Arcane Run • {me?.stats.wordsFound ?? 0} words
+              {isClassic ? "Classic Practice" : "Solo Arcane Run"} • {me?.stats.wordsFound ?? 0} words
             </span>
           )}
         </div>

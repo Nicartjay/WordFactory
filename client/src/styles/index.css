@@ -494,6 +494,29 @@ textarea {
   animation: inputShake 0.32s ease-in-out;
 }
 
+/* The Join button after an invite link: a warm gold glow that swells and settles, drawing the eye to the one move that matters */
+@keyframes invitePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(224, 168, 60, 0), 0 0 0 0 rgba(224, 168, 60, 0);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(224, 168, 60, 0.6), 0 0 20px 5px rgba(224, 168, 60, 0.5);
+    filter: brightness(1.18);
+  }
+}
+
+.animate-invite-pulse {
+  animation: invitePulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-invite-pulse {
+    animation: none;
+    box-shadow: 0 0 0 3px rgba(224, 168, 60, 0.7);
+  }
+}
+
 /* Hide scrollbars cleanly in compact opponent strip */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
@@ -501,4 +524,26 @@ textarea {
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+
+/* Rainbow Roll (#197): the whole arena slides through every hue. The filter itself is set in App.tsx. */
+@property --awf-hue {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes awfHueRoll {
+  to {
+    --awf-hue: 360deg;
+  }
+}
+.awf-hue-roll {
+  animation: awfHueRoll 4.5s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .awf-hue-roll {
+    animation: none;
+    --awf-hue: 70deg;
+  }
 }

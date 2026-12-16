@@ -1,15 +1,22 @@
 import type { CardDefinition, CardRarity } from "./types.js";
+import { CHAOS_CARDS } from "./chaosCards.js";
+import { CHAOS_CARDS_2 } from "./chaosCards2.js";
+import { isBoardOnlyCard } from "./rulesets.js";
 
 /**
- * Complete 100-Card Catalog for Arcane Word Factory.
+ * Complete 200-Card Catalog for Arcane Word Factory.
  * - 001..028: SPELL (Self Benefit)
  * - 029..056: CURSE (Single Opponent Sabotage)
  * - 057..068: QUICK_PLAY (Instant Tempo / Cleanse / Utility)
  * - 069..080: TRAP (Face-Down Counterplay)
  * - 081..090: RELIC (AOE All Opponents - All Except Caster)
  * - 091..100: RELIC (Global AOE - Everyone Affected Including Caster)
+ * - 101..125: RELIC (Chaos AOE - every rival's tray is moved, rewritten or resized; see chaosCards.ts)
+ * - 126..150: RELIC (Chaos Global AOE - every tray, the caster's too; see chaosCards.ts)
+ * - 151..175: RELIC (second wave of Chaos AOE; see chaosCards2.ts)
+ * - 176..200: RELIC (second wave of Chaos Global AOE; see chaosCards2.ts)
  */
-export const CARD_CATALOG: readonly CardDefinition[] = [
+const CORE_CARDS: readonly CardDefinition[] = [
   // =========================================================================
   // SPELL - SELF BENEFIT (001 - 028)
   // =========================================================================
@@ -1535,6 +1542,9 @@ export const CARD_CATALOG: readonly CardDefinition[] = [
   },
 ];
 
+/** The 100 core cards followed by the 100 Chaos Relics (#101 - #200). */
+export const CARD_CATALOG: readonly CardDefinition[] = [...CORE_CARDS, ...CHAOS_CARDS, ...CHAOS_CARDS_2];
+
 export const CARD_MAP: ReadonlyMap<string, CardDefinition> = new Map(
   CARD_CATALOG.map((card) => [card.id, card])
 );
@@ -1553,6 +1563,8 @@ export function drawRandomCardDefinition(options: {
   combo?: number;
   minRarity?: CardRarity;
   hasOpponents?: boolean;
+  /** Board Chaos: only draw cards that never move a score. */
+  boardOnly?: boolean;
   rng?: () => number;
 }): CardDefinition {
   const {
@@ -1560,11 +1572,13 @@ export function drawRandomCardDefinition(options: {
     combo = 1,
     minRarity = 1,
     hasOpponents = true,
+    boardOnly = false,
     rng = Math.random,
   } = options;
 
   const pool = CARD_CATALOG.filter((card) => {
     if (card.rarity < minRarity) return false;
+    if (boardOnly && !isBoardOnlyCard(card)) return false;
     if (!hasOpponents) {
       // Keep SELF spells, self QUICK_PLAY, GLOBAL_ALL relics, and solo-compatible traps (Phoenix Ward, Final Barrier)
       if (card.targetScope === "SINGLE_ENEMY" || card.targetScope === "ALL_ENEMIES") {
@@ -1593,7 +1607,7 @@ export function drawRandomCardDefinition(options: {
 
   let totalWeight = 0;
   const weights = pool.map((card) => {
-    const w = rarityWeights[card.rarity];
+    const w = rarityWeights[card.rarity] * (card.drawWeight ?? 1);
     totalWeight += w;
     return w;
   });

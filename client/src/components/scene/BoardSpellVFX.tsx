@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { VfxBurst } from "../../store/gameStore";
-import { REST_Y, TOP_Y, easeOutCubic, hash01, tilePos } from "./constants";
+import { REST_Y, TOP_Y, easeOutCubic, getActiveTraySize, hash01, tilePos } from "./constants";
 import { Flipbook, preloadSheets, type SheetName } from "./Flipbook";
 import { HARSH_VFX, burstTone } from "./vfxHostility";
 
@@ -156,14 +156,16 @@ function seeded(str: string, salt = 0) {
 
 /** Struck tiles from the server, or `fallback` seeded-random tiles when none were reported. */
 function pickTiles(burst: VfxBurst, max: number, fallback = 3): number[] {
+  // The tray may be anything from 2x2 to 10x10 while a chaos relic is on it
+  const count = getActiveTraySize() ** 2;
   const fromServer = Array.from(
     new Set(
-      (burst.affectedTiles ?? []).filter((i) => Number.isInteger(i) && i >= 0 && i < 25)
+      (burst.affectedTiles ?? []).filter((i) => Number.isInteger(i) && i >= 0 && i < count)
     )
   ).slice(0, max);
   if (fromServer.length > 0) return fromServer;
   const r = seeded(burst.id, 7);
-  const pool = Array.from({ length: 25 }, (_, i) => i);
+  const pool = Array.from({ length: count }, (_, i) => i);
   const out: number[] = [];
   while (out.length < Math.min(fallback, max)) {
     out.push(pool.splice(Math.floor(r() * pool.length), 1)[0]);

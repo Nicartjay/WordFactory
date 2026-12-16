@@ -17,6 +17,35 @@ const PARTICLE_COUNT = 44;
 const CONFETTI_COUNT = 60;
 const ZEROG_MOTE_COUNT = 36;
 const DUMMY = new THREE.Object3D();
+
+/** x, y, z, size, start angle, spin rate (rad/s), opacity of each fog sprite */
+const FOG_CLOUDS: readonly (readonly [number, number, number, number, number, number, number])[] = [
+  [-1.2, 0.0, -1.1, 5.6, 0.0, 0.06, 0.82],
+  [1.3, 0.1, -0.6, 6.0, 1.9, -0.05, 0.8],
+  [0.0, 0.2, 1.0, 6.6, 3.4, 0.04, 0.85],
+  [-1.3, 0.06, 1.3, 5.2, 4.6, -0.07, 0.78],
+  [1.5, 0.04, 1.2, 5.4, 2.6, 0.05, 0.78],
+];
+
+let fogTextureCache: THREE.Texture | null = null;
+/** The fog sprite is a painted RGBA cloud (public/vfx/fog.webp); it fades in as soon as the file decodes. */
+function loadFogTexture(): THREE.Texture {
+  if (fogTextureCache) return fogTextureCache;
+  const tex = new THREE.Texture();
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  fogTextureCache = tex;
+  if (typeof Image !== "undefined") {
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = () => {
+      tex.image = img;
+      tex.needsUpdate = true;
+    };
+    img.src = "/vfx/fog.webp";
+  }
+  return tex;
+}
 const BOARD_VFX_TYPES = new Set<string>([
   "LIGHTNING",
   "METEOR",
@@ -48,6 +77,7 @@ export function SpellVFX({
   const ringMatRef = useRef<THREE.MeshBasicMaterial>(null!);
   const shieldRef = useRef<THREE.Mesh>(null!);
   const fogGroupRef = useRef<THREE.Group>(null!);
+  const fogTexture = useMemo(() => loadFogTexture(), []);
   const confettiRef = useRef<THREE.InstancedMesh>(null!);
   const zeroGMotesRef = useRef<THREE.InstancedMesh>(null!);
 
@@ -180,6 +210,12 @@ export function SpellVFX({
       if (fogActive) {
         fogGroupRef.current.rotation.y = Math.sin(t * 0.5) * 0.25;
         fogGroupRef.current.position.x = Math.sin(t * 0.9) * 0.45;
+        // Each cloud turns on its own, slowly, in alternating directions, and breathes in size
+        fogGroupRef.current.children.forEach((cloud, i) => {
+          cloud.rotation.z = FOG_CLOUDS[i][4] + t * FOG_CLOUDS[i][5];
+          const breathe = 1 + Math.sin(t * 0.7 + i * 1.9) * 0.05;
+          cloud.scale.setScalar(breathe);
+        });
       }
     }
 
@@ -277,22 +313,17 @@ export function SpellVFX({
         />
       </mesh>
 
-      {/* Swirling 3D Arcane Fog Mist */}
+      {/* Swirling Arcane Fog: painted cloud sprites with real alpha, drifting over the tray */}
       <group ref={fogGroupRef} position={[0, 1.48, 0]} visible={false}>
-        {[
-          [-1.3, 0, -1.1, 2.7],
-          [1.2, 0.12, -0.7, 2.9],
-          [0, 0.2, 0.9, 3.2],
-          [-1.1, 0.08, 1.3, 2.5],
-          [1.4, 0.05, 1.1, 2.6],
-        ].map(([x, y, z, r], i) => (
-          <mesh key={i} position={[x, y, z]} rotation={[-Math.PI / 2, 0, i]}>
-            <circleGeometry args={[r, 20]} />
+        {FOG_CLOUDS.map(([x, y, z, size, , , opacity], i) => (
+          <mesh key={i} position={[x, y, z]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={5}>
+            <planeGeometry args={[size, size]} />
             <meshBasicMaterial
-              color="#CBD5E1"
+              map={fogTexture}
               transparent
-              opacity={0.58}
+              opacity={opacity}
               depthWrite={false}
+              toneMapped={false}
             />
           </mesh>
         ))}

@@ -11,13 +11,15 @@ import {
 import {
   TONE_COLOR,
   TOP_Y_BEAM,
+  cellCenter,
   damp,
-  tilePos,
   type PathTone,
 } from "./constants";
 
 interface WordPathBeamProps {
   path: number[];
+  /** Side length of the tray (5 for a classic board). */
+  size: number;
   tone: PathTone;
   faint?: boolean;
   zeroGravityUntil?: number;
@@ -26,6 +28,7 @@ interface WordPathBeamProps {
 /** Glowing 3D spline ribbon plus rotating rune pads linking the lit cubes in order. */
 export function WordPathBeam({
   path,
+  size,
   tone,
   faint = false,
   zeroGravityUntil = 0,
@@ -33,10 +36,10 @@ export function WordPathBeam({
   const pts = useMemo(
     () =>
       path.map((i) => {
-        const [x, , z] = tilePos(i);
+        const [x, , z] = cellCenter(i, size);
         return new Vector3(x, TOP_Y_BEAM, z);
       }),
-    [path]
+    [path, size]
   );
 
   const tube = useMemo(() => {

@@ -8,6 +8,7 @@ import {
   type BattleEvent,
   type MatchResults,
   type PlayerPrivateState,
+  type RoomChatMessage,
 } from "@wordfactory/shared";
 import { createWordFactoryServer } from "../index.js";
 import { getDictionary } from "../dictionary.js";
@@ -189,5 +190,21 @@ describe("WebSocket Multiplayer Word Factory Integration", () => {
     expect(results.rankings.find((r) => r.name === "Alice")!.words.some((w) => w.word === goodWord)).toBe(true);
     expect(results.awards.some((a) => a.id === "mvp")).toBe(true);
     expect(results.missedWords.length).toBeGreaterThan(0);
+
+    // 8. Return to room, chat with friend, and continue into a second match
+    const returnRes = await c2.request<{ ok: boolean }>("room:returnToLobby");
+    expect(returnRes.ok).toBe(true);
+    expect(room.phase).toBe("LOBBY");
+
+    const chatPromise = c1.once<RoomChatMessage>("room:chat");
+    const chatAck = await c2.request<{ ok: boolean }>("room:sendChat", { text: "GG! One more!" });
+    expect(chatAck.ok).toBe(true);
+    const receivedChat = await chatPromise;
+    expect(receivedChat.playerName).toBe("Bob");
+    expect(receivedChat.text).toBe("GG! One more!");
+
+    // Start round 2 from the room lobby
+    startMatch(room, srv.callbacks, 0);
+    expect(room.phase).toBe("PLAYING");
   });
 });

@@ -36,8 +36,14 @@ export interface BoardTile {
   special: SpecialTileType;
   status: TileStatusEffect | null;
   skyDropSeq?: number;
-  /** Epoch ms when a temporary special (currently only CURSED from a card) reverts to "none". */
+  /** Epoch ms when a temporary special (a card-made Cursed, Portal or Wild cube) reverts to "none". */
   specialExpiresAt?: number;
+  /**
+   * While a chaos card has rewritten this cube's letter (Name Takeover, Vowel Flood ...), the letter it had
+   * before. When `letterExpiresAt` passes, the cube turns back into `baseLetter`.
+   */
+  baseLetter?: string;
+  letterExpiresAt?: number;
 }
 
 export type CardCategory =
@@ -100,6 +106,8 @@ export interface CardDefinition {
   flavor: string;
   iconGlyph: string;
   vfxType: VfxType;
+  /** Share of the normal draw chance (default 1). The chaos relics use less so they do not drown the other cards. */
+  drawWeight?: number;
 }
 
 export interface CardInstance {
@@ -142,7 +150,41 @@ export type PlayerStatusEffectType =
   | "GRACE_SHIELD"
   | "CARD_ROT"
   | "WILD_RAIN"
-  | "GAMBLE_RUSH";
+  | "GAMBLE_RUSH"
+  // --- chaos relics (#101-#200): they change the board or how it looks, never the score ---
+  | "LETTERS_REWRITTEN" // the cubes spell something else for a while (a name, a vowel flood)
+  | "BOARD_RESIZED" // the tray is a different size for a while
+  | "LETTER_HOP" // letters swap places every few seconds
+  | "LETTER_MUTATE" // cubes change into new letters every few seconds
+  | "BOARD_TWIRL" // the letters rotate a quarter turn every few seconds
+  | "MUSICAL_CHAIRS" // every letter steps one seat along the tray every few seconds
+  | "TIPSY_TRAY" // the tray sways like a drunk
+  | "ROLLING_SEAS" // the tray rolls on waves
+  | "TRAY_PULSE" // the tray swells with a heartbeat
+  | "TRAMPOLINE" // the tray bounces
+  | "MIRROR_Y" // the tray is flipped top to bottom
+  | "JELLY_CUBES" // the cubes wobble like jelly
+  | "DISCO_CUBES" // the cubes flash through every colour
+  | "CHUBBY_CUBES" // the cubes swell until they crowd each other
+  | "SCREEN_INVERT" // the whole picture goes photo-negative
+  // --- second wave (#151-#200): more board tricks on a beat, and more ways to bend the picture ---
+  | "TRAY_FLIPFLOP" // the tray flips top to bottom every few seconds
+  | "ROW_RUMBA" // every row slides sideways every few seconds
+  | "CONGA_LINE" // every column slides up or down every few seconds
+  | "ROUNDABOUT" // the rings of the tray spin against each other every few seconds
+  | "RIFFLE_HOUR" // the tray is riffled like a deck of cards every few seconds
+  | "CUBE_WAVE" // a wave of bouncing cubes rolls across the tray
+  | "CUBE_SPIN" // every cube twirls on the spot
+  | "CUBES_TINY" // the cubes shrink to half size
+  | "CUBES_DUCK" // cubes duck into the tray and pop back up
+  | "CUBES_ROCK" // the cubes rock like dice about to land
+  | "TRAY_LEAN" // the tray tilts to one side
+  | "TRAY_RUMBLE" // the tray shudders and rattles
+  | "SCREEN_HUE" // the whole picture slides through the rainbow
+  | "SCREEN_SEPIA" // the whole picture turns into an old brown photograph
+  | "SCREEN_NOIR" // the whole picture turns black and white
+  | "SCREEN_POP" // the whole picture turns loud and over-saturated
+  | "SCREEN_BLUR"; // the whole picture goes soft and blurry
 
 export interface ActiveStatusEffect {
   id: string;
@@ -152,6 +194,13 @@ export interface ActiveStatusEffect {
   expiresAt: number;
   charges?: number;
   value?: number;
+  /** Epoch ms of the next tick of a repeating chaos effect (LETTER_HOP, BOARD_TWIRL ...). */
+  nextAt?: number;
+  /** How often a repeating chaos effect ticks, in ms. */
+  stepMs?: number;
+  /** BOARD_RESIZED only: the tray sizes it walks through, one per step (`step` is the one it is on). */
+  sizes?: number[];
+  step?: number;
   sourcePlayerId?: string;
 }
 
@@ -178,6 +227,21 @@ export interface PlayerStats {
 
 export type BotDifficulty = "APPRENTICE" | "ARCHMAGE" | "CHAOS";
 
+export const AVATAR_DEFAULT_NAMES: Readonly<Record<string, string>> = {
+  arcanist: "Oracle",
+  dragonlord: "Wyrm",
+  alchemist: "Midas",
+  chrono: "Chrono",
+  mirage: "Mirror",
+  shadow: "Trickster",
+  phoenix: "Phoenix",
+  sovereign: "Sovereign",
+};
+
+export function defaultNameForAvatar(avatarId: string): string {
+  return AVATAR_DEFAULT_NAMES[avatarId] ?? "Oracle";
+}
+
 export interface PlayerPublicState {
   id: string;
   name: string;
@@ -186,6 +250,7 @@ export interface PlayerPublicState {
   botDifficulty?: BotDifficulty;
   isHost: boolean;
   connected: boolean;
+  viewingResults?: boolean;
   score: number;
   combo: number;
   comboExpiresAt: number;
@@ -210,6 +275,8 @@ export interface PlayerPrivateState {
 }
 
 export type ChaosLevel = "CLASSIC" | "ARCANE" | "MAYHEM";
+/** CLASSIC: no spells. MAGIC: every spell. BOARD_CHAOS: only spells that reshape the board, none that touch a score. */
+export type Ruleset = "CLASSIC" | "MAGIC" | "BOARD_CHAOS";
 export type GameMode = "SOLO_ARCADE" | "SOLO_BOTS" | "MULTIPLAYER";
 export type MatchPhase = "LOBBY" | "COUNTDOWN" | "PLAYING" | "FINISHED";
 
@@ -217,6 +284,7 @@ export interface RoomConfig {
   durationSeconds: 90 | 120 | 180;
   minWordLength: 3 | 4;
   chaosLevel: ChaosLevel;
+  ruleset: Ruleset;
   mode: GameMode;
 }
 
@@ -321,6 +389,26 @@ export interface RoomJoinAck {
   error?: string;
 }
 
+export interface RoomChatMessage {
+  id: string;
+  kind: "USER" | "SYSTEM";
+  playerId?: string;
+  playerName?: string;
+  avatar?: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface RoomChatSendAck {
+  ok: boolean;
+  error?: string;
+}
+
+export interface RoomReturnAck {
+  ok: boolean;
+  error?: string;
+}
+
 // Socket.IO typed events
 export interface ClientToServerEvents {
   "room:create": (
@@ -347,6 +435,11 @@ export interface ClientToServerEvents {
   "room:removeBot": (payload: { botId: string }) => void;
   "room:start": () => void;
   "room:rematch": () => void;
+  "room:returnToLobby": (ack?: (res: RoomReturnAck) => void) => void;
+  "room:sendChat": (
+    payload: { text: string },
+    ack?: (res: RoomChatSendAck) => void
+  ) => void;
   "room:leave": () => void;
   "game:submitWord": (
     payload: { word: string; explicitPath?: number[] },
@@ -360,6 +453,8 @@ export interface ClientToServerEvents {
 
 export interface ServerToClientEvents {
   "room:state": (state: RoomPublicState) => void;
+  "room:chat": (message: RoomChatMessage) => void;
+  "room:chatHistory": (payload: { messages: RoomChatMessage[] }) => void;
   "player:private": (state: PlayerPrivateState) => void;
   "game:event": (event: BattleEvent) => void;
   "game:clearInput": (payload: { reason: string }) => void;

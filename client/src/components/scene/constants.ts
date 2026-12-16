@@ -9,10 +9,47 @@ export const TOP_Y = REST_Y + CUBE_HALF;
 /** Height of the path beam: just above a lit (lifted) cube's top face */
 export const TOP_Y_BEAM = TOP_Y + 0.26;
 
-export function tilePos(index: number): [number, number, number] {
-  const row = Math.floor(index / 5);
-  const col = index % 5;
-  return [(col - 2) * PITCH, REST_Y, (row - 2) * PITCH];
+/** The classic tray is 5 x 5; every other size is squeezed or stretched to fill the same frame. */
+export const BASE_SIZE = 5;
+
+/** Side length of the tray a board of `count` cubes makes (25 -> 5, 100 -> 10, 4 -> 2). */
+export function traySide(count: number): number {
+  return Math.max(1, Math.round(Math.sqrt(count)));
+}
+
+/** How much a cube is scaled so an N x N tray fills the 5 x 5 frame: 10x10 cubes are half size, 2x2 cubes 2.5x. */
+export function cellScale(n: number): number {
+  return BASE_SIZE / Math.max(1, n);
+}
+
+/**
+ * Where a cube sits inside the scaled cube layer: pitch 1, centred on the tray. The cube layer is scaled by
+ * `cellScale(n)`, so every cube, beam and pad inside it is drawn at the right size and place for any tray.
+ */
+export function cellCenter(index: number, n: number): [number, number, number] {
+  const row = Math.floor(index / n);
+  const col = index % n;
+  const mid = (n - 1) / 2;
+  return [(col - mid) * PITCH, REST_Y, (row - mid) * PITCH];
+}
+
+/** The tray size the scene is drawing right now, so effects outside the cube layer can find a cube without a prop. */
+let activeTraySize = BASE_SIZE;
+export function setActiveTraySize(n: number): void {
+  activeTraySize = Math.max(1, Math.round(n));
+}
+export function getActiveTraySize(): number {
+  return activeTraySize;
+}
+
+/**
+ * Where a cube is in tray space (the frame is always about 5.5 across): used by spell effects that live outside
+ * the cube layer. For a 5 x 5 tray this is exactly the old layout.
+ */
+export function tilePos(index: number, n: number = activeTraySize): [number, number, number] {
+  const k = cellScale(n);
+  const [x, , z] = cellCenter(index, n);
+  return [x * k, REST_Y, z * k];
 }
 
 export type PathTone = "prefix" | "valid" | "oracle" | "bad";

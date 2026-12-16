@@ -1,8 +1,9 @@
-import type {
-  CardAttribute,
-  CardCategory,
-  CardDefinition,
-  CardTargetScope,
+import {
+  CARD_CATALOG,
+  type CardAttribute,
+  type CardCategory,
+  type CardDefinition,
+  type CardTargetScope,
 } from "@wordfactory/shared";
 import type { CSSProperties } from "react";
 import { CardArtworkSvg } from "./CardArtworkSvg";
@@ -214,7 +215,7 @@ export function MagicCard({
             >
               &ldquo;{card.flavor}&rdquo;
             </FitText>
-            <span className="shrink-0 font-mono-num text-[8px] font-bold text-[#7a5a2c]">#{card.id}/100</span>
+            <span className="shrink-0 font-mono-num text-[8px] font-bold text-[#7a5a2c]">#{card.id}/{CARD_CATALOG.length}</span>
           </div>
         </div>
       </div>

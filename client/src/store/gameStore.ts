@@ -8,8 +8,11 @@ import {
   type GameMode,
   type MatchResults,
   type PlayerPrivateState,
+  type RoomChatMessage,
+  type RoomChatSendAck,
   type RoomConfig,
   type RoomPublicState,
+  type Ruleset,
   type VfxType,
   type WordSubmitAck,
 } from "@wordfactory/shared";
@@ -19,12 +22,15 @@ import { loadArena } from "../components/scene/loadArena";
 import { pageTransition, WALL_WORDS } from "../components/transition/pageTransition";
 
 type ScreenKind = "title" | "lobby" | "arena";
-const screenKind = (r: { phase: string } | null): ScreenKind =>
-  !r ? "title" : r.phase === "LOBBY" ? "lobby" : "arena";
+const screenKind = (r: { phase: string } | null, hasResults = false): ScreenKind =>
+  !r ? "title" : r.phase === "LOBBY" && !hasResults ? "lobby" : "arena";
 
 /** Solo modes go title -> lobby -> countdown in one breath; the dice wall must not lift on the lobby in between. */
 let autoStarting = false;
 export const isAutoStarting = () => autoStarting;
+
+/** Guard against double-tapping "Back to room" while transitioning from post-game results to the lobby. */
+let returningToLobby = false;
 
 /** While a dice wall is still falling, incoming room states wait behind it (so the screen never changes early). */
 let queuedStates: RoomPublicState[] | null = null;
@@ -54,9 +60,12 @@ interface GameStoreState {
   playerId: string | null;
   playerName: string;
   avatar: string;
+  preferredRuleset: Ruleset;
   room: RoomPublicState | null;
   privateState: PlayerPrivateState | null;
   results: MatchResults | null;
+  chatMessages: RoomChatMessage[];
+  unreadChatCount: number;
   errorBanner: string | null;
 
   // Live typing & 3D swipe input
@@ -88,6 +97,7 @@ interface GameStoreState {
   // Actions
   initSocket: () => void;
   setProfile: (name: string, avatar: string) => void;
+  setPreferredRuleset: (ruleset: Ruleset) => void;
   toggleMute: () => void;
   toggleBgm: () => void;
   createRoom: (opts: {
@@ -103,6 +113,9 @@ interface GameStoreState {
   removeBot: (botId: string) => void;
   startMatch: () => void;
   rematch: () => void;
+  returnToRoom: () => void;
+  sendChat: (text: string) => Promise<RoomChatSendAck>;
+  markChatRead: () => void;
   leaveRoom: () => void;
 
   setTypedWord: (raw: string) => void;
@@ -192,15 +205,26 @@ const savedAvatar =
   typeof localStorage !== "undefined"
     ? localStorage.getItem("awf_avatar") || "arcanist"
     : "arcanist";
+const savedRuleset: Ruleset = (() => {
+  try {
+    const saved = localStorage.getItem("awf_ruleset");
+    return saved === "CLASSIC" || saved === "BOARD_CHAOS" ? saved : "MAGIC";
+  } catch {
+    return "MAGIC";
+  }
+})();
 
 export const useGameStore = create<GameStoreState>((set, get) => ({
   connected: false,
   playerId: null,
   playerName: savedName,
   avatar: savedAvatar,
+  preferredRuleset: savedRuleset,
   room: null,
   privateState: null,
   results: null,
+  chatMessages: [],
+  unreadChatCount: 0,
   errorBanner: null,
 
   typedWord: "",
@@ -236,7 +260,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     const applyRoomState = (roomState: RoomPublicState) => {
       const prevPhase = get().room?.phase;
-      if (roomState.phase === "COUNTDOWN" || roomState.phase === "PLAYING") autoStarting = false;
+      if (roomState.phase === "COUNTDOWN" || roomState.phase === "PLAYING") {
+        autoStarting = false;
+        returningToLobby = false;
+      }
       if (prevPhase === "COUNTDOWN" && roomState.phase === "PLAYING") {
         soundEngine.playCountdownTick(true);
       } else if (prevPhase !== "COUNTDOWN" && roomState.phase === "COUNTDOWN") {
@@ -296,9 +323,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         return;
       }
       const cur = get().room;
-      const from = screenKind(cur);
-      const to = screenKind(roomState);
-      const rematched = cur?.phase === "FINISHED" && roomState.phase === "COUNTDOWN";
+      const curResults = get().results;
+      const nextResults =
+        roomState.phase === "PLAYING" || roomState.phase === "COUNTDOWN"
+          ? null
+          : curResults;
+      const from = screenKind(cur, Boolean(curResults));
+      const to = screenKind(roomState, Boolean(nextResults));
+      const rematched =
+        (cur?.phase === "FINISHED" || Boolean(curResults)) &&
+        roomState.phase === "COUNTDOWN";
       if ((from !== to || rematched) && pageTransition.isEnabled()) {
         const word = WALL_WORDS[to];
         const phase = pageTransition.getSnapshot().phase;
@@ -319,9 +353,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     });
 
     socket.on("player:private", (priv) => {
-      const prevSeq = get().privateState?.shuffleSeq ?? 0;
+      const prevPriv = get().privateState;
+      const prevSeq = prevPriv?.shuffleSeq ?? 0;
       if (priv.shuffleSeq > prevSeq) {
         soundEngine.playDiceShake();
+      } else if (prevPriv && prevPriv.board.length === priv.board.length) {
+        // Letters hopping, mutating or being rewritten without a full shake: a quick riffle of ticks
+        let moved = 0;
+        for (let i = 0; i < priv.board.length; i++) {
+          if (priv.board[i].letter !== prevPriv.board[i].letter) moved++;
+        }
+        if (moved >= 3) soundEngine.playLetterRiffle();
       }
       const { room, playerId, typedWord, swipePath } = get();
       const activePath = computeActivePath(
@@ -456,6 +498,34 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       });
     });
 
+    socket.on("room:chatHistory", ({ messages }) => {
+      set({
+        chatMessages: messages.slice(-80),
+        unreadChatCount: 0,
+      });
+    });
+
+    socket.on("room:chat", (message) => {
+      const { playerId, room, results } = get();
+      const isOtherUser = message.kind === "USER" && message.playerId !== playerId;
+      const viewingLobby = room?.phase === "LOBBY" && !results;
+      if (isOtherUser) {
+        soundEngine.playChatMessage();
+      }
+      set((state) => {
+        if (state.chatMessages.some((m) => m.id === message.id)) {
+          return state;
+        }
+        return {
+          chatMessages: [...state.chatMessages, message].slice(-80),
+          unreadChatCount:
+            isOtherUser && !viewingLobby
+              ? state.unreadChatCount + 1
+              : state.unreadChatCount,
+        };
+      });
+    });
+
     socket.on("room:error", ({ message }) => {
       set({ errorBanner: message });
     });
@@ -467,6 +537,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       localStorage.setItem("awf_avatar", avatar);
     }
     set({ playerName: name, avatar });
+  },
+
+  setPreferredRuleset(ruleset) {
+    try {
+      localStorage.setItem("awf_ruleset", ruleset);
+    } catch {
+      /* storage unavailable */
+    }
+    set({ preferredRuleset: ruleset });
   },
 
   toggleMute() {
@@ -489,7 +568,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   async createRoom(opts) {
     get().initSocket();
     if (!socket) return false;
-    const { playerName, avatar } = get();
+    const { playerName, avatar, preferredRuleset } = get();
     if (opts.autoStart) {
       autoStarting = true;
       void loadArena();
@@ -504,7 +583,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           mode: opts.mode,
           botCount: opts.botCount,
           botDifficulty: opts.botDifficulty,
-          config: opts.config,
+          config: { ruleset: preferredRuleset, ...opts.config },
         },
         (res) => {
           if (!res.ok) {
@@ -518,6 +597,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             playerId: res.playerId ?? null,
             errorBanner: null,
             results: null,
+            chatMessages: [],
+            unreadChatCount: 0,
             eventLog: [],
             trayQuarterTurns: 0,
           });
@@ -554,6 +635,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             playerId: res.playerId ?? null,
             errorBanner: null,
             results: null,
+            chatMessages: [],
+            unreadChatCount: 0,
             eventLog: [],
             trayQuarterTurns: 0,
           });
@@ -592,17 +675,91 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     });
   },
 
+  returnToRoom() {
+    if (returningToLobby) return;
+    if (!get().room) return;
+    returningToLobby = true;
+    clearAllFlights();
+
+    const finishLocal = () => {
+      returningToLobby = false;
+      const phase = get().room?.phase;
+      if (phase === "COUNTDOWN" || phase === "PLAYING") return;
+      set({
+        results: null,
+        unreadChatCount: 0,
+        eventLog: [],
+        typedWord: "",
+        swipePath: [],
+        activePath: [],
+        inspectingCardInstanceId: null,
+        activeBannerEvent: null,
+        activeFlights: [],
+      });
+    };
+
+    void pageTransition.cover(WALL_WORDS.lobby).then(() => {
+      const curPhase = get().room?.phase;
+      if (curPhase === "COUNTDOWN" || curPhase === "PLAYING") {
+        returningToLobby = false;
+        return;
+      }
+      if (curPhase === "LOBBY") {
+        socket?.emit("room:returnToLobby");
+        finishLocal();
+        return;
+      }
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        finishLocal();
+      };
+      socket?.emit("room:returnToLobby", () => {
+        done();
+      });
+      setTimeout(() => {
+        done();
+        pageTransition.settle();
+      }, 3500);
+    });
+  },
+
+  async sendChat(text) {
+    if (!socket || !get().connected) {
+      return { ok: false, error: "Not connected." };
+    }
+    const trimmed = text.trim();
+    if (!trimmed) {
+      return { ok: false, error: "Message cannot be empty." };
+    }
+    return new Promise((resolve) => {
+      socket!.emit("room:sendChat", { text: trimmed }, (res) => {
+        resolve(res);
+      });
+    });
+  },
+
+  markChatRead() {
+    if (get().unreadChatCount > 0) {
+      set({ unreadChatCount: 0 });
+    }
+  },
+
   leaveRoom() {
     clearAllFlights();
     socket?.emit("room:leave");
     soundEngine.stopBgm();
     autoStarting = false;
+    returningToLobby = false;
     const finish = () => {
       queuedStates = null;
       set({
         room: null,
         privateState: null,
         results: null,
+        chatMessages: [],
+        unreadChatCount: 0,
         typedWord: "",
         swipePath: [],
         activePath: [],

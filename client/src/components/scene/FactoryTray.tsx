@@ -1,5 +1,5 @@
 import { useFrame } from "@react-three/fiber";
-import { useRef, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import {
   CylinderGeometry,
   DoubleSide,
@@ -30,7 +30,12 @@ const railLongGeo = new RoundedBoxGeometry(OUTER, 0.5, RIM, 3, 0.1);
 const railSideGeo = new RoundedBoxGeometry(RIM, 0.5, INNER, 3, 0.1);
 const lidGeo = new RoundedBoxGeometry(OUTER - 0.1, 2.5, OUTER - 0.1, 4, 0.3);
 
-const DIV_POS = [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5];
+/** The cradle dividers for an N x N tray: N + 1 lines spread over the same 5 x 5 frame (6 lines for a classic tray). */
+function dividerPositions(n: number): number[] {
+  const step = INNER_PLAY / n;
+  return Array.from({ length: n + 1 }, (_, i) => (i - n / 2) * step);
+}
+const INNER_PLAY = 5;
 
 /** Built once: painted wood, felt and lathe-turned brass shared by the whole tray. */
 let trayMats: ReturnType<typeof buildTrayMats> | null = null;
@@ -110,6 +115,29 @@ function useTrayMats() {
 }
 const TAU = Math.PI * 2;
 
+/** Whole-tray chaos looks from the Chaos Relics (#142-#146): the table sways, rolls, beats, bounces or flips. */
+export interface TrayFx {
+  tipsy: boolean;
+  seas: boolean;
+  pulse: boolean;
+  trampoline: boolean;
+  mirrorY: boolean;
+  /** Leaning Tower (#196): the tray tilts to one side and sways. */
+  lean: boolean;
+  /** Rumble Tray (#174): the tray shudders and rattles. */
+  rumble: boolean;
+}
+
+export const NO_TRAY_FX: TrayFx = {
+  tipsy: false,
+  seas: false,
+  pulse: false,
+  trampoline: false,
+  mirrorY: false,
+  lean: false,
+  rumble: false,
+};
+
 interface FactoryTrayProps {
   phase: MatchPhase;
   quarterTurns: number;
@@ -118,6 +146,9 @@ interface FactoryTrayProps {
   gyroSpin: boolean;
   carousel90: boolean;
   quakeTriggerSeq: number;
+  /** Side length of the tray: the dividers follow it (the frame itself never changes size). */
+  size?: number;
+  fx?: TrayFx;
   children: ReactNode;
 }
 
@@ -129,8 +160,11 @@ export function FactoryTray({
   gyroSpin,
   carousel90,
   quakeTriggerSeq,
+  size = 5,
+  fx = NO_TRAY_FX,
   children,
 }: FactoryTrayProps) {
+  const dividers = useMemo(() => dividerPositions(size), [size]);
   const tm = useTrayMats();
   const root = useRef<Group>(null);
   const lid = useRef<Mesh>(null);
@@ -142,6 +176,13 @@ export function FactoryTray({
     carouselClock: 0,
     flip: 0,
     mirror: 1,
+    mirrorZ: 1,
+    tipsy: 0,
+    seas: 0,
+    pulse: 0,
+    bounce: 0,
+    lean: 0,
+    rumble: 0,
     seenQuake: quakeTriggerSeq,
     jolt: -1,
     lift: 0,
@@ -202,9 +243,60 @@ export function FactoryTray({
       tz = Math.cos(t * 29) * 0.07;
     }
 
-    g.position.set(jx + tx, jy, jz + tz);
+    // Chaos looks fade in and out so a relic never snaps the table
+    k.mirrorZ = damp(k.mirrorZ, fx.mirrorY ? -1 : 1, 10, dt);
+    k.tipsy = damp(k.tipsy, fx.tipsy ? 1 : 0, 3, dt);
+    k.seas = damp(k.seas, fx.seas ? 1 : 0, 3, dt);
+    k.pulse = damp(k.pulse, fx.pulse ? 1 : 0, 6, dt);
+    k.bounce = damp(k.bounce, fx.trampoline ? 1 : 0, 6, dt);
+    k.lean = damp(k.lean, fx.lean ? 1 : 0, 3, dt);
+    k.rumble = damp(k.rumble, fx.rumble ? 1 : 0, 8, dt);
+
+    let wobX = 0;
+    let wobZ = 0;
+    let wobY = 0;
+    let slide = 0;
+    let swell = 1;
+    if (k.tipsy > 0.001) {
+      wobZ += Math.sin(t * 1.35) * 0.075 * k.tipsy;
+      wobX += Math.sin(t * 0.95 + 1) * 0.05 * k.tipsy;
+      slide += Math.sin(t * 1.7) * 0.14 * k.tipsy;
+    }
+    if (k.seas > 0.001) {
+      wobX += Math.sin(t * 1.15) * 0.11 * k.seas;
+      wobZ += Math.sin(t * 0.8 + 2) * 0.1 * k.seas;
+      wobY += Math.sin(t * 1.15 + 0.6) * 0.14 * k.seas;
+    }
+    if (k.pulse > 0.001) {
+      // lub-dub: two quick beats, then a rest
+      const beat =
+        Math.pow(Math.max(0, Math.sin(t * 7.2)), 8) + 0.6 * Math.pow(Math.max(0, Math.sin(t * 7.2 - 1.25)), 8);
+      swell += beat * 0.055 * k.pulse;
+    }
+    if (k.bounce > 0.001) {
+      const hop = Math.abs(Math.sin(t * 3.4));
+      wobY += hop * 0.95 * k.bounce;
+      wobX += Math.sin(t * 3.4) * 0.025 * k.bounce;
+    }
+
+    if (k.lean > 0.001) {
+      // A steady list to one side with a slow creak on top
+      wobZ += (0.17 + Math.sin(t * 0.9) * 0.045) * k.lean;
+      wobX += Math.sin(t * 0.7 + 1.3) * 0.035 * k.lean;
+    }
+    let shudderX = 0;
+    let shudderZ = 0;
+    if (k.rumble > 0.001) {
+      shudderX = Math.sin(t * 61) * 0.045 * k.rumble;
+      shudderZ = Math.cos(t * 53) * 0.045 * k.rumble;
+      wobY += Math.abs(Math.sin(t * 37)) * 0.035 * k.rumble;
+    }
+
+    g.position.set(jx + tx + slide + shudderX, jy + wobY, jz + tz + shudderZ);
+    g.rotation.x = wobX;
+    g.rotation.z = wobZ;
     g.rotation.y = k.rotBase + k.spin + k.carousel + k.flip;
-    g.scale.x = k.mirror;
+    g.scale.set(k.mirror * swell, swell, k.mirrorZ * swell);
 
     const lidEl = lid.current;
     if (lidEl) {
@@ -350,8 +442,8 @@ export function FactoryTray({
           raycast={() => null}
         />
       ))}
-      {/* Sculpted 5x5 wooden cradle grid dividers */}
-      {DIV_POS.map((p) => (
+      {/* Sculpted wooden cradle grid dividers (one line more than the tray has columns) */}
+      {dividers.map((p) => (
         <group key={p}>
           <mesh position={[p, 0.07, 0]} receiveShadow castShadow>
             <boxGeometry args={[0.05, 0.14, 5.1]} />

@@ -1,5 +1,6 @@
 import {
   CARD_MAP,
+  rulesetHasSpells,
   solveBoardWords,
   validateExplicitPath,
   type BotDifficulty,
@@ -151,8 +152,12 @@ function runBotStep(
 ): BotWordPlan | null {
   const now = Date.now();
 
-  // 1. Occasionally cast a held magic card!
-  if (bot.hand.length > 0 && Math.random() < profile.cardChance) {
+  // 1. Occasionally cast a held magic card (Magic mode only)
+  if (
+    rulesetHasSpells(room.config.ruleset) &&
+    bot.hand.length > 0 &&
+    Math.random() < profile.cardChance
+  ) {
     const chosen = bot.hand[Math.floor(Math.random() * bot.hand.length)];
     const def = CARD_MAP.get(chosen.cardId);
     if (def) {

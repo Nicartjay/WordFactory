@@ -1,5 +1,6 @@
 import { randomUUID } from "./ids.js";
 import {
+  defaultNameForAvatar,
   generateBoard,
   type BotDifficulty,
   type GameMode,
@@ -77,20 +78,23 @@ export class RoomManager {
       durationSeconds: params.config?.durationSeconds ?? 120,
       minWordLength: params.config?.minWordLength ?? 3,
       chaosLevel: params.config?.chaosLevel ?? "ARCANE",
+      ruleset: params.config?.ruleset ?? "MAGIC",
       mode: params.mode,
     };
 
     const seed = Math.floor(Math.random() * 2_000_000_000);
-    const initialBoard = generateBoard(seed, config.chaosLevel);
+    const initialBoard = generateBoard(seed, config.chaosLevel, config.ruleset);
 
+    const hostAvatar = params.avatar || "arcanist";
     const host: ServerPlayer = {
       id: randomUUID().slice(0, 10),
       socketId: params.socketId,
-      name: params.playerName.trim().slice(0, 18) || "Wizard",
-      avatar: params.avatar || "arcanist",
+      name: params.playerName.trim().slice(0, 18) || defaultNameForAvatar(hostAvatar),
+      avatar: hostAvatar,
       isBot: false,
       isHost: true,
       connected: true,
+      viewingResults: false,
       score: 0,
       combo: 0,
       comboExpiresAt: 0,
@@ -121,6 +125,7 @@ export class RoomManager {
       tickInterval: null,
       botTimers: new Map(),
       lastResults: null,
+      chatMessages: [],
       createdAt: Date.now(),
     };
 
@@ -149,20 +154,28 @@ export class RoomManager {
       return { ok: false, error: `Room "${params.roomCode.toUpperCase()}" not found.` };
     }
     if (room.phase !== "LOBBY") {
-      return { ok: false, error: "That match is already in progress." };
+      return {
+        ok: false,
+        error:
+          room.phase === "FINISHED"
+            ? "That match just finished — wait for players to return to the room."
+            : "That match is already in progress.",
+      };
     }
     if (room.players.size >= 8) {
       return { ok: false, error: "Room is full (max 8 players)." };
     }
 
+    const joinAvatar = params.avatar || "chrono";
     const player: ServerPlayer = {
       id: randomUUID().slice(0, 10),
       socketId: params.socketId,
-      name: params.playerName.trim().slice(0, 18) || "Duelist",
-      avatar: params.avatar || "chrono",
+      name: params.playerName.trim().slice(0, 18) || defaultNameForAvatar(joinAvatar),
+      avatar: joinAvatar,
       isBot: false,
       isHost: false,
       connected: true,
+      viewingResults: false,
       score: 0,
       combo: 0,
       comboExpiresAt: 0,
@@ -208,6 +221,7 @@ export class RoomManager {
       botDifficulty: difficulty,
       isHost: false,
       connected: true,
+      viewingResults: false,
       score: 0,
       combo: 0,
       comboExpiresAt: 0,

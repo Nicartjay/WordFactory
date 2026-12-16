@@ -246,8 +246,14 @@ export function HelpModal({ open, onClose }: { open: boolean; onClose: () => voi
               <ul className="list-disc space-y-1 pl-5">
                 <li>Words need at least 3 letters (4 if the host chose 4+), and each word scores once per match.</li>
                 <li>Matches last 90, 120 or 180 seconds, set by the host. The highest score wins.</li>
+                <li>
+                  Pick <strong>Magic</strong> mode for {CARD_CATALOG.length} auto-casting spell cards, special cubes and combo distractions, or <strong>Classic</strong> mode for a pure 5&times;5 word game with no spells.
+                </li>
+                <li>
+                  <strong>Board Chaos</strong> keeps the spells but only the ones that warp the trays: no spell can add, steal, drain or multiply a single point, and a combo can never be broken or boosted by a card. Only words score.
+                </li>
                 <li>Words must be real English words. The input bar shows READY, NO PATH or USED as you type.</li>
-                <li>The surge bar under the tray fills as you score. When it is full, your combo hits the leader with a free distraction.</li>
+                <li>In Magic mode, the surge bar under the tray fills as you score and hits the leader with a free distraction when full.</li>
               </ul>
             </Section>
 
@@ -373,6 +379,13 @@ export function HelpModal({ open, onClose }: { open: boolean; onClose: () => voi
                 <li>
                   <strong>Wild cubes are single-use.</strong> A ? works once, then a fresh cube falls
                   from the sky into its place.
+                </li>
+                <li>
+                  <strong>Chaos relics bend the board, never the score.</strong> The last 100 relics
+                  (#101 to #200) move or sort letters around, spell a name or a word over the whole tray,
+                  grow the tray to 10&times;10 or shrink it to 2&times;2, make the cubes dance, or
+                  wobble and recolour the whole picture. Everything goes back to normal when the effect ends, and your points never
+                  change. If your tray changes size, the word you were typing is cleared.
                 </li>
                 <li>
                   <strong>Shield and Grace Ward.</strong> A shield absorbs one hostile spell. After a
