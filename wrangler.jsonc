@@ -6,28 +6,22 @@
   "compatibility_date": "2026-12-16",
   "observability": { "enabled": true },
 
-  // The built client is served from Cloudflare's edge. Only the realtime and
-  // API paths wake the Worker, and through it the game server container.
+  // The built client is served from Cloudflare's edge. Only the game WebSocket and the
+  // health check wake the Worker.
   "assets": {
     "directory": "./client/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/socket.io/*", "/api/*"]
+    "run_worker_first": ["/ws", "/api/*"]
   },
 
-  // The Node game server (Express + Socket.IO, rooms kept in memory).
-  "containers": [
-    {
-      "class_name": "GameServer",
-      "scheduling_policy": "durable_object",
-      "images": { "base": { "dockerfile": "./Dockerfile" } }
-    }
-  ],
+  // The game server (rooms, bots, scoring) runs inside one Durable Object, which the Workers
+  // Free plan allows when it uses SQLite storage.
   "durable_objects": {
-    "bindings": [{ "name": "GAME_SERVER", "class_name": "GameServer" }]
+    "bindings": [{ "name": "GAME_ROOM", "class_name": "GameRoom" }]
   },
   "exports": {
-    "GameServer": { "type": "durable-object", "storage": "sqlite" }
+    "GameRoom": { "type": "durable-object", "storage": "sqlite" }
   },
 
   // Needs the nicart.space zone on this Cloudflare account. If it is not there,

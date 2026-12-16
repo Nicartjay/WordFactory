@@ -1,17 +1,15 @@
 import { create } from "zustand";
-import { io, type Socket } from "socket.io-client";
+import { GameSocket, gameSocketUrl } from "../net/gameSocket";
 import {
   CARD_MAP,
   findPrefixPath,
   type BattleEvent,
   type BotDifficulty,
-  type ClientToServerEvents,
   type GameMode,
   type MatchResults,
   type PlayerPrivateState,
   type RoomConfig,
   type RoomPublicState,
-  type ServerToClientEvents,
   type VfxType,
   type WordSubmitAck,
 } from "@wordfactory/shared";
@@ -132,7 +130,7 @@ export interface ActiveFlight {
 /** At most this many cards fly at once; the oldest is retired early when a new one would exceed it. */
 const MAX_STACKED_FLIGHTS = 4;
 
-let socket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
+let socket: GameSocket | null = null;
 let bannerTimer: ReturnType<typeof setTimeout> | null = null;
 const flightTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let flightSeq = 0;
@@ -226,16 +224,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   initSocket() {
     if (socket) return;
-    socket = io(window.location.origin, {
-      transports: ["websocket", "polling"],
-      reconnectionAttempts: 10,
-    });
+    socket = new GameSocket({ url: gameSocketUrl(), maxReconnects: 10 });
 
-    socket.on("connect", () => {
+    socket.onOpen(() => {
       set({ connected: true, errorBanner: null });
     });
 
-    socket.on("disconnect", () => {
+    socket.onClose(() => {
       set({ connected: false });
     });
 

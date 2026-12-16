@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "dev": "concurrently -n server,client -c cyan,magenta \"npm run dev -w @wordfactory/server\" \"npm run dev -w @wordfactory/client\"",
-    "build": "npm run build -w @wordfactory/shared && npm run build -w @wordfactory/server && npm run build -w @wordfactory/client",
+    "build": "npm run build -w @wordfactory/shared && npm run build -w @wordfactory/server && npm run build -w @wordfactory/client && node scripts/build-dictionary.mjs",
     "test": "npm run test -w @wordfactory/shared && npm run test -w @wordfactory/server",
     "start": "npm run start -w @wordfactory/server"
   },

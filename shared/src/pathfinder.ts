@@ -1,4 +1,5 @@
 import type { BoardTile, MissedWord, SpecialTileType } from "./types.js";
+import { PrefixTrie } from "./trie.js";
 
 export interface PathfindOptions {
   allowQuantumSkip?: boolean; // Allows 1 non-adjacent jump anywhere in the path
@@ -221,28 +222,17 @@ export function validateExplicitPath(
   return pos === target.length;
 }
 
-export interface PrefixTrieNode {
-  children: Map<string, PrefixTrieNode>;
-  isWord: boolean;
-}
-
-export function buildPrefixTrie(words: Iterable<string>): PrefixTrieNode {
-  const root: PrefixTrieNode = { children: new Map(), isWord: false };
+/**
+ * Builds a trie from any list of words. They are upper-cased, de-duplicated and sorted first.
+ * For the big dictionary, hand `PrefixTrie.fromSortedWords` an already sorted list instead.
+ */
+export function buildPrefixTrie(words: Iterable<string>): PrefixTrie {
+  const unique = new Set<string>();
   for (const raw of words) {
     const w = raw.toUpperCase();
-    let node = root;
-    for (let i = 0; i < w.length; i++) {
-      const ch = w[i];
-      let next = node.children.get(ch);
-      if (!next) {
-        next = { children: new Map(), isWord: false };
-        node.children.set(ch, next);
-      }
-      node = next;
-    }
-    node.isWord = true;
+    if (w.length > 0) unique.add(w);
   }
-  return root;
+  return PrefixTrie.fromSortedWords(Array.from(unique).sort());
 }
 
 /**
@@ -254,7 +244,7 @@ export function buildPrefixTrie(words: Iterable<string>): PrefixTrieNode {
  */
 export function solveBoardWords(
   board: BoardTile[],
-  trie: PrefixTrieNode,
+  trie: PrefixTrie,
   options: {
     minLength?: number;
     maxLength?: number;
@@ -307,7 +297,7 @@ export function solveBoardWords(
 
   function stepIntoNode(
     idx: number,
-    node: PrefixTrieNode,
+    node: number,
     prefix: string
   ) {
     if (ops > MAX_OPS || found.size >= maxResults * 2) return;
@@ -320,26 +310,24 @@ export function solveBoardWords(
     if (tile.special === "WILD") {
       // Only fan out on wild if prefix length <= 5 to stay super fast
       if (prefix.length > 5) return;
-      for (const [ch, child] of node.children) {
-        advance(idx, child, prefix + ch);
-      }
+      trie.forEachChild(node, (ch, child) => advance(idx, child, prefix + ch));
       return;
     }
 
     const letters = tile.letter.toUpperCase();
-    let curr: PrefixTrieNode | undefined = node;
+    let curr = node;
     for (let k = 0; k < letters.length; k++) {
-      curr = curr.children.get(letters[k]);
-      if (!curr) return;
+      curr = trie.child(curr, letters.charCodeAt(k));
+      if (curr < 0) return;
     }
     advance(idx, curr, prefix + letters);
   }
 
-  function advance(idx: number, node: PrefixTrieNode, word: string) {
+  function advance(idx: number, node: number, word: string) {
     visited[idx] = 1;
     path.push(idx);
 
-    if (node.isWord && word.length >= minLength && (!exclude || !exclude.has(word))) {
+    if (trie.isWord(node) && word.length >= minLength && (!exclude || !exclude.has(word))) {
       const pts = estimateWordScore(word, path);
       const prev = found.get(word);
       if (!prev || pts > prev.points) {
@@ -347,7 +335,7 @@ export function solveBoardWords(
       }
     }
 
-    if (word.length < maxLength && node.children.size > 0) {
+    if (word.length < maxLength && trie.hasChildren(node)) {
       const neighbors = adj[idx];
       for (let i = 0; i < neighbors.length; i++) {
         const nextIdx = neighbors[i];
@@ -362,7 +350,7 @@ export function solveBoardWords(
   }
 
   for (let i = 0; i < 25; i++) {
-    stepIntoNode(i, trie, "");
+    stepIntoNode(i, trie.root, "");
   }
 
   return Array.from(found.entries())

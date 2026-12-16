@@ -4,38 +4,31 @@ import http from "http";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
-import { Server } from "socket.io";
-import type {
-  ClientToServerEvents,
-  ServerToClientEvents,
-} from "@wordfactory/shared";
+import { WebSocketServer } from "ws";
+import { MAX_WIRE_CHARS } from "@wordfactory/shared";
 import { getDictionary } from "./dictionary.js";
-import { startRoomBots, stopRoomBots } from "./botEngine.js";
-import {
-  castCard,
-  startMatch,
-  submitWord,
-  toPrivatePlayer,
-  toPublicRoom,
-  type EngineCallbacks,
-} from "./gameEngine.js";
-import { RoomManager } from "./roomManager.js";
+import { loadNodeDictionary } from "./dictionaryNode.js";
+import { createGameHub } from "./hub.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+/** The path the game client opens its WebSocket on. */
+export const GAME_SOCKET_PATH = "/ws";
+
 export function createWordFactoryServer() {
+  const dict = loadNodeDictionary();
+  const hub = createGameHub();
+
   const app = express();
   app.use(cors());
   app.use(express.json());
 
-  // Warm dictionary once at boot
-  const dict = getDictionary();
-
   app.get("/api/health", (_req, res) => {
     res.json({
       ok: true,
-      dictionarySize: dict.wordSet.size,
+      dictionarySize: dict.size,
+      connections: hub.connectionCount,
       timestamp: Date.now(),
     });
   });
@@ -50,191 +43,48 @@ export function createWordFactoryServer() {
   }
 
   const httpServer = http.createServer(app);
-  const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
-    cors: {
-      origin: "*",
-      methods: ["GET", "POST"],
-    },
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_CHARS * 2 });
+
+  httpServer.on("upgrade", (request, socket, head) => {
+    const { pathname } = new URL(request.url ?? "/", "http://localhost");
+    if (pathname !== GAME_SOCKET_PATH) {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => wss.emit("connection", ws, request));
   });
 
-  const roomManager = new RoomManager();
+  wss.on("connection", (ws) => {
+    const id = hub.open({
+      send: (text) => {
+        if (ws.readyState === ws.OPEN) ws.send(text);
+      },
+      close: (code, reason) => ws.close(code, reason),
+    });
+    if (id === null) return;
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) return;
+      hub.message(id, data.toString());
+    });
+    ws.on("close", () => hub.close(id));
+    ws.on("error", () => hub.close(id));
+  });
 
-  const callbacks: EngineCallbacks = {
-    broadcastRoom(room) {
-      io.to(room.code).emit("room:state", toPublicRoom(room));
-    },
-    sendPrivate(_room, player) {
-      if (player.socketId) {
-        io.to(player.socketId).emit("player:private", toPrivatePlayer(player));
-      }
-    },
-    broadcastAllPrivates(room) {
-      for (const p of room.players.values()) {
-        if (p.socketId) {
-          io.to(p.socketId).emit("player:private", toPrivatePlayer(p));
-        }
-      }
-    },
-    emitEvent(room, event) {
-      io.to(room.code).emit("game:event", event);
-    },
-    notifyClearInput(room, playerId, reason) {
-      const target = room.players.get(playerId);
-      if (target?.socketId) {
-        io.to(target.socketId).emit("game:clearInput", { reason });
-      }
-    },
-    emitResults(room, results) {
-      io.to(room.code).emit("match:results", results);
-    },
-    startBots(room) {
-      startRoomBots(room, callbacks);
-    },
-    stopBots(room) {
-      stopRoomBots(room);
-    },
+  /** Stops accepting sockets and drops the ones that are open. */
+  const closeSockets = () =>
+    new Promise<void>((resolve) => {
+      for (const client of wss.clients) client.terminate();
+      wss.close(() => resolve());
+    });
+
+  return {
+    app,
+    httpServer,
+    hub,
+    roomManager: hub.roomManager,
+    callbacks: hub.callbacks,
+    closeSockets,
   };
-
-  io.on("connection", (socket) => {
-    socket.on("room:create", (payload, ack) => {
-      // Leave any existing room first
-      const prev = roomManager.leaveSocket(socket.id, callbacks);
-      if (prev) {
-        socket.leave(prev.code);
-        callbacks.broadcastRoom(prev);
-      }
-
-      const { room, player } = roomManager.createRoom({
-        socketId: socket.id,
-        playerName: payload.playerName,
-        avatar: payload.avatar,
-        mode: payload.mode,
-        botCount: payload.botCount,
-        botDifficulty: payload.botDifficulty,
-        config: payload.config,
-      });
-
-      socket.join(room.code);
-      ack({ ok: true, roomCode: room.code, playerId: player.id });
-      callbacks.broadcastRoom(room);
-      callbacks.sendPrivate(room, player);
-
-      // For Solo Arcade or Solo vs Bots, auto-launch straight into the match if requested?
-      // Actually stay in Lobby for Multiplayer, or let client trigger room:start cleanly!
-    });
-
-    socket.on("room:join", (payload, ack) => {
-      const prev = roomManager.leaveSocket(socket.id, callbacks);
-      if (prev) {
-        socket.leave(prev.code);
-        callbacks.broadcastRoom(prev);
-      }
-
-      const result = roomManager.joinRoom({
-        roomCode: payload.roomCode,
-        socketId: socket.id,
-        playerName: payload.playerName,
-        avatar: payload.avatar,
-      });
-
-      if (!result.ok) {
-        ack({ ok: false, error: result.error });
-        return;
-      }
-
-      socket.join(result.room.code);
-      ack({
-        ok: true,
-        roomCode: result.room.code,
-        playerId: result.player.id,
-      });
-      callbacks.broadcastRoom(result.room);
-      callbacks.sendPrivate(result.room, result.player);
-    });
-
-    socket.on("room:updateConfig", (patch) => {
-      const ctx = roomManager.getPlayerContext(socket.id);
-      if (!ctx || !ctx.player.isHost || ctx.room.phase !== "LOBBY") return;
-      ctx.room.config = { ...ctx.room.config, ...patch };
-      callbacks.broadcastRoom(ctx.room);
-    });
-
-    socket.on("room:addBot", ({ difficulty }) => {
-      const ctx = roomManager.getPlayerContext(socket.id);
-      if (!ctx || !ctx.player.isHost || ctx.room.phase !== "LOBBY") return;
-      roomManager.addBot(ctx.room, difficulty);
-      callbacks.broadcastRoom(ctx.room);
-    });
-
-    socket.on("room:removeBot", ({ botId }) => {
-      const ctx = roomManager.getPlayerContext(socket.id);
-      if (!ctx || !ctx.player.isHost || ctx.room.phase !== "LOBBY") return;
-      roomManager.removeBot(ctx.room, botId);
-      callbacks.broadcastRoom(ctx.room);
-    });
-
-    socket.on("room:start", () => {
-      const ctx = roomManager.getPlayerContext(socket.id);
-      if (!ctx || !ctx.player.isHost) return;
-      if (ctx.room.phase !== "LOBBY" && ctx.room.phase !== "FINISHED") return;
-      startMatch(ctx.room, callbacks);
-    });
-
-    socket.on("room:rematch", () => {
-      const ctx = roomManager.getPlayerContext(socket.id);
-      if (!ctx || !ctx.player.isHost) return;
-      startMatch(ctx.room, callbacks);
-    });
-
-    socket.on("room:leave", () => {
-      const room = roomManager.leaveSocket(socket.id, callbacks);
-      if (room) {
-        socket.leave(room.code);
-        callbacks.broadcastRoom(room);
-      }
-    });
-
-    socket.on("game:submitWord", (payload, ack) => {
-      const ctx = roomManager.getPlayerContext(socket.id);
-      if (!ctx) {
-        ack({ ok: false, reason: "NOT_PLAYING" });
-        return;
-      }
-      const res = submitWord(
-        ctx.room,
-        ctx.player.id,
-        payload.word,
-        payload.explicitPath,
-        callbacks
-      );
-      ack(res);
-    });
-
-    socket.on("game:castCard", (payload, ack) => {
-      const ctx = roomManager.getPlayerContext(socket.id);
-      if (!ctx) {
-        ack({ ok: false, reason: "Not in a room." });
-        return;
-      }
-      const res = castCard(
-        ctx.room,
-        ctx.player.id,
-        payload.instanceId,
-        payload.targetPlayerId,
-        callbacks
-      );
-      ack(res);
-    });
-
-    socket.on("disconnect", () => {
-      const room = roomManager.leaveSocket(socket.id, callbacks);
-      if (room) {
-        callbacks.broadcastRoom(room);
-      }
-    });
-  });
-
-  return { app, httpServer, io, roomManager, callbacks };
 }
 
 // Start standalone if invoked directly
@@ -244,14 +94,13 @@ const isMain =
 
 if (isMain) {
   const port = Number(process.env.PORT ?? 3001);
-  // HOST is set to 0.0.0.0 in the container image so the platform can reach it.
-  // Unset, Node listens on all interfaces as before.
+  // Optional: HOST picks the interface to bind (for example 127.0.0.1). Unset, Node listens on all.
   const host = process.env.HOST;
   const { httpServer } = createWordFactoryServer();
   const onListening = () => {
     const dict = getDictionary();
     console.log(
-      `[Arcane Word Factory] Server listening on ${host ?? "localhost"}:${port} (${dict.wordSet.size.toLocaleString()} verified English words loaded)`
+      `[Arcane Word Factory] Server listening on ${host ?? "localhost"}:${port} (${dict.size.toLocaleString()} verified English words loaded)`
     );
   };
   if (host) httpServer.listen(port, host, onListening);

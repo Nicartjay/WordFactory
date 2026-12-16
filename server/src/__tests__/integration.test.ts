@@ -1,23 +1,82 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { io as clientIo, type Socket } from "socket.io-client";
+import WebSocket from "ws";
 import {
   CARD_MAP,
   solveBoardWords,
+  decodeServerMessage,
+  encodeMessage,
   type BattleEvent,
-  type ClientToServerEvents,
   type MatchResults,
   type PlayerPrivateState,
-  type ServerToClientEvents,
 } from "@wordfactory/shared";
 import { createWordFactoryServer } from "../index.js";
 import { getDictionary } from "../dictionary.js";
 import { finishMatch, startMatch } from "../gameEngine.js";
 
-describe("Socket.IO Multiplayer Word Factory Integration", () => {
+/** A tiny test client for the game's WebSocket protocol. */
+class TestClient {
+  private nextId = 1;
+  private readonly acks = new Map<number, (data: unknown) => void>();
+  private readonly listeners = new Map<string, Array<(data: unknown) => void>>();
+
+  private constructor(private readonly ws: WebSocket) {
+    ws.on("message", (raw) => {
+      const msg = decodeServerMessage(raw.toString());
+      if (!msg) return;
+      if ("a" in msg) {
+        const ack = this.acks.get(msg.a);
+        this.acks.delete(msg.a);
+        ack?.(msg.d);
+        return;
+      }
+      for (const fn of this.listeners.get(msg.e) ?? []) fn(msg.d);
+    });
+  }
+
+  static connect(url: string): Promise<TestClient> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url);
+      ws.once("open", () => resolve(new TestClient(ws)));
+      ws.once("error", reject);
+    });
+  }
+
+  on(event: string, fn: (data: any) => void): void {
+    const list = this.listeners.get(event) ?? [];
+    list.push(fn);
+    this.listeners.set(event, list);
+  }
+
+  once<T = any>(event: string): Promise<T> {
+    return new Promise((resolve) => {
+      const fn = (data: unknown) => {
+        const list = this.listeners.get(event) ?? [];
+        this.listeners.set(event, list.filter((f) => f !== fn));
+        resolve(data as T);
+      };
+      this.on(event, fn);
+    });
+  }
+
+  /** Sends an event and resolves with the server's answer. */
+  request<T = any>(event: string, data?: unknown): Promise<T> {
+    return new Promise((resolve) => {
+      const id = this.nextId++;
+      this.acks.set(id, (d) => resolve(d as T));
+      this.ws.send(encodeMessage({ e: event, d: data, i: id }));
+    });
+  }
+
+  close(): void {
+    this.ws.close();
+  }
+}
+
+describe("WebSocket Multiplayer Word Factory Integration", () => {
   const srv = createWordFactoryServer();
   let url = "";
-  let c1: Socket<ServerToClientEvents, ClientToServerEvents>;
-  let c2: Socket<ServerToClientEvents, ClientToServerEvents>;
+  let c1: TestClient;
+  let c2: TestClient;
 
   beforeAll(async () => {
     await new Promise<void>((resolve) => {
@@ -29,50 +88,43 @@ describe("Socket.IO Multiplayer Word Factory Integration", () => {
       });
     });
 
-    c1 = clientIo(url, { transports: ["websocket"] });
-    c2 = clientIo(url, { transports: ["websocket"] });
-    await Promise.all([
-      new Promise<void>((r) => c1.on("connect", () => r())),
-      new Promise<void>((r) => c2.on("connect", () => r())),
-    ]);
+    const wsUrl = url.replace("http://", "ws://") + "/ws";
+    [c1, c2] = await Promise.all([TestClient.connect(wsUrl), TestClient.connect(wsUrl)]);
   });
 
   afterAll(async () => {
-    c1?.disconnect();
-    c2?.disconnect();
-    await new Promise<void>((resolve) => srv.io.close(() => resolve()));
+    c1?.close();
+    c2?.close();
+    await srv.closeSockets();
+    await new Promise<void>((resolve) => srv.httpServer.close(() => resolve()));
   });
 
   it("runs a full 2-player room flow: join, verify words, draw & cast card, finish with MVP awards", async () => {
     // 1. Player 1 creates room
-    const createRes = await new Promise<{ ok: boolean; roomCode?: string; playerId?: string }>((resolve) => {
-      c1.emit(
-        "room:create",
-        { playerName: "Alice", avatar: "arcanist", mode: "MULTIPLAYER" },
-        resolve
-      );
+    const createRes = await c1.request<{ ok: boolean; roomCode?: string; playerId?: string }>("room:create", {
+      playerName: "Alice",
+      avatar: "arcanist",
+      mode: "MULTIPLAYER",
     });
     expect(createRes.ok).toBe(true);
     const code = createRes.roomCode!;
 
     // 2. Player 2 joins with 4-letter room code
-    const joinRes = await new Promise<{ ok: boolean; playerId?: string }>((resolve) => {
-      c2.emit(
-        "room:join",
-        { roomCode: code, playerName: "Bob", avatar: "shadow" },
-        resolve
-      );
+    const joinRes = await c2.request<{ ok: boolean; playerId?: string }>("room:join", {
+      roomCode: code,
+      playerName: "Bob",
+      avatar: "shadow",
     });
     expect(joinRes.ok).toBe(true);
 
     // Capture Player 1's private state when match begins
     let p1Priv: PlayerPrivateState | null = null;
-    c1.on("player:private", (priv) => {
+    c1.on("player:private", (priv: PlayerPrivateState) => {
       p1Priv = priv;
     });
 
     const events: BattleEvent[] = [];
-    c1.on("game:event", (ev) => events.push(ev));
+    c1.on("game:event", (ev: BattleEvent) => events.push(ev));
 
     const room = srv.roomManager.getRoom(code)!;
     startMatch(room, srv.callbacks, 0); // 0ms countdown for fast test
@@ -81,9 +133,7 @@ describe("Socket.IO Multiplayer Word Factory Integration", () => {
     expect(p1Priv).not.toBeNull();
 
     // 3. Invalid gibberish rejected by dictionary
-    const badRes = await new Promise<{ ok: boolean; reason?: string }>((resolve) => {
-      c1.emit("game:submitWord", { word: "ZZZZZZ" }, resolve);
-    });
+    const badRes = await c1.request<{ ok: boolean; reason?: string }>("game:submitWord", { word: "ZZZZZZ" });
     expect(badRes.ok).toBe(false);
     expect(badRes.reason).toBe("NOT_IN_DICTIONARY");
 
@@ -98,8 +148,8 @@ describe("Socket.IO Multiplayer Word Factory Integration", () => {
     const goodWord = solved[0].word;
     const p1Server = room.players.get(createRes.playerId)!;
     const lettersBefore = p1Server.board.map((t) => t.letter).join("");
-    const goodRes = await new Promise<{ ok: boolean; points?: number; drawnCard?: unknown }>((resolve) => {
-      c1.emit("game:submitWord", { word: goodWord }, resolve);
+    const goodRes = await c1.request<{ ok: boolean; points?: number; drawnCard?: unknown }>("game:submitWord", {
+      word: goodWord,
     });
     expect(goodRes.ok).toBe(true);
     expect(goodRes.points).toBeGreaterThan(0);
@@ -112,9 +162,7 @@ describe("Socket.IO Multiplayer Word Factory Integration", () => {
     const stillLocked =
       p1Server.board.map((t) => t.letter).join("") === lettersBefore &&
       p1Server.foundWordSet.has(goodWord);
-    const dupRes = await new Promise<{ ok: boolean; reason?: string }>((resolve) => {
-      c1.emit("game:submitWord", { word: goodWord }, resolve);
-    });
+    const dupRes = await c1.request<{ ok: boolean; reason?: string }>("game:submitWord", { word: goodWord });
     if (stillLocked) {
       expect(dupRes.ok).toBe(false);
       expect(dupRes.reason).toBe("ALREADY_FOUND");
@@ -129,9 +177,7 @@ describe("Socket.IO Multiplayer Word Factory Integration", () => {
     expect(waiting).toHaveLength(0);
 
     // 7. Finish match & verify MVP + Superlatives + Missed Words broadcast
-    const resultsPromise = new Promise<MatchResults>((resolve) => {
-      c1.once("match:results", resolve);
-    });
+    const resultsPromise = c1.once<MatchResults>("match:results");
     finishMatch(room, srv.callbacks);
     const results = await resultsPromise;
 

@@ -1,7 +1,10 @@
-import { createRequire } from "module";
-import { buildPrefixTrie, type PrefixTrieNode } from "@wordfactory/shared";
+import { PrefixTrie } from "@wordfactory/shared";
 
-const require = createRequire(import.meta.url);
+/**
+ * The word list the game checks against. This file is portable (no Node imports) so it runs in a
+ * Cloudflare Worker too; `dictionaryNode.ts` is the Node loader and the Worker loads a prebuilt
+ * binary trie (see scripts/build-dictionary.mjs).
+ */
 
 const STANDARD_TWO_LETTER_WORDS = [
   "AA", "AB", "AD", "AE", "AG", "AH", "AI", "AL", "AM", "AN", "AR", "AS", "AT", "AW", "AX", "AY",
@@ -14,42 +17,48 @@ const STANDARD_TWO_LETTER_WORDS = [
 ];
 
 export interface GameDictionary {
-  wordSet: Set<string>;
-  trie: PrefixTrieNode;
+  trie: PrefixTrie;
+  /** Number of words in the list. */
+  size: number;
   isValidWord: (word: string, minLength?: number) => boolean;
 }
 
-let cachedDict: GameDictionary | null = null;
-
-export function getDictionary(): GameDictionary {
-  if (cachedDict) return cachedDict;
-
-  const rawWords: string[] = require("an-array-of-english-words");
-  const wordSet = new Set<string>();
-
-  for (const w of STANDARD_TWO_LETTER_WORDS) {
-    wordSet.add(w);
-  }
-
-  const alphaRegex = /^[a-z]{2,16}$/;
+/**
+ * Turns the raw lowercase word list into the game's word list: 2 to 16 letters, upper case,
+ * unique and sorted, plus the standard two letter words.
+ */
+export function collectDictionaryWords(rawWords: readonly string[]): string[] {
+  const words = new Set<string>(STANDARD_TWO_LETTER_WORDS);
+  const alpha = /^[a-z]{2,16}$/;
   for (let i = 0; i < rawWords.length; i++) {
     const raw = rawWords[i];
-    if (alphaRegex.test(raw)) {
-      wordSet.add(raw.toUpperCase());
-    }
+    if (alpha.test(raw)) words.add(raw.toUpperCase());
   }
+  return Array.from(words).sort();
+}
 
-  const trie = buildPrefixTrie(wordSet);
-
-  cachedDict = {
-    wordSet,
+export function createDictionary(trie: PrefixTrie): GameDictionary {
+  return {
     trie,
+    size: trie.wordCount,
     isValidWord(word: string, minLength = 3): boolean {
       const normalized = word.trim().toUpperCase();
       if (normalized.length < minLength) return false;
-      return wordSet.has(normalized);
+      return trie.contains(normalized);
     },
   };
+}
 
-  return cachedDict;
+let current: GameDictionary | null = null;
+
+/** Installs the dictionary every engine call uses. Call once at startup. */
+export function setDictionary(dictionary: GameDictionary): void {
+  current = dictionary;
+}
+
+export function getDictionary(): GameDictionary {
+  if (!current) {
+    throw new Error("The word dictionary is not loaded. Call setDictionary() at startup.");
+  }
+  return current;
 }

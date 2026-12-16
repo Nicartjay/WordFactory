@@ -38,28 +38,34 @@ npm run start
 npm run test     # shared + server unit tests
 ```
 
-## Deploy (Cloudflare)
+## Deploy (Cloudflare, free plan)
 
 Live at https://wordfactory.nicart.space once deployed.
 
-The game keeps its rooms in server memory and talks over Socket.IO, so it runs as a Node server in a [Cloudflare Container](https://developers.cloudflare.com/containers/) rather than as a plain Worker.
+The game server keeps its rooms in memory, so on Cloudflare it runs inside one Durable Object, which the Workers Free plan allows (no Containers needed).
 
 - `client/dist` is served from Cloudflare's edge as static assets.
-- `/socket.io/*` and `/api/*` go to `worker/index.js`, which forwards them (WebSocket upgrades included) to one container built from the `Dockerfile`. A single fixed instance keeps every player in the same rooms.
+- `/ws` (the game WebSocket) and `/api/*` go to `worker/index.js`, which hands them to a single fixed Durable Object. One object keeps every player in the same rooms.
+- The same game code runs on Node and in the Worker: `server/src/hub.ts` has no network code, and `server/src/index.ts` (Node, `ws`) and `worker/index.js` (Durable Object) each plug into it.
+- The word list ships as a prebuilt 4 MB binary trie (`npm run build` writes `worker/dictionary.bin`).
 - `wrangler.jsonc` holds the config. The Worker name `wordfactory` must match the one in the dashboard.
 
 Workers Builds settings: build command `npm run build`, deploy command `npx wrangler deploy`, root directory `/`.
 
-Containers need the Workers Paid plan. Rooms are in memory, so they reset when the container restarts or has been idle for 10 minutes with no connections.
+Free plan limits to know about (from Cloudflare's docs, check the dashboard for your real usage):
+- 100,000 requests a day. Each WebSocket connection counts as one, and incoming messages count 20 to 1, so about 2 million messages. A word or a card cast is one message.
+- 13,000 GB-s of duration a day, billed on the object's wall-clock time at 128 MB. All players share one object, so even a full day of open sockets is 10,800 GB-s.
+- A Worker isolate has 128 MB. The word list is a 4 MB typed array trie (the old Map based trie needed about 157 MB in Node), and game state is small. This was not measured inside Cloudflare's runtime.
+- Rooms are in memory and are lost when the object is evicted or redeployed.
 
 ## Project layout
 
 | Folder | What it holds |
 | --- | --- |
 | `shared/` | Card catalog, dice, scoring and pathfinding used by both sides |
-| `server/` | Express + Socket.IO game engine, card effect engine, bots |
+| `server/` | Game engine, card effect engine, bots, WebSocket hub (Node and Workers) |
 | `client/` | React 19, Vite, Tailwind, three.js (react-three-fiber), framer-motion |
-| `worker/` | Cloudflare Worker that proxies realtime traffic to the container |
+| `worker/` | Cloudflare Worker and Durable Object that host the game server |
 | `scripts/` | Asset generators for art, textures, cursors and audio |
 
 ## Art and audio
