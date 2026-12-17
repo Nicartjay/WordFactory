@@ -4,6 +4,8 @@ import {
   getBaseLengthScore,
   getComboMultiplier,
   getLetterValue,
+  isBoardOnlyCard,
+  type CardDefinition,
   type SpecialTileType,
 } from "@wordfactory/shared";
 import {
@@ -12,6 +14,7 @@ import {
   Gauge,
   Keyboard,
   Layers,
+  Shuffle,
   Swords,
   Target,
   Timer,
@@ -19,13 +22,14 @@ import {
 } from "lucide-react";
 import { drawFace } from "../scene/cubeFaceDraw";
 
-type SectionId = "basics" | "cubes" | "scoring" | "cards" | "chaos" | "status" | "controls";
+type SectionId = "basics" | "cubes" | "scoring" | "cards" | "warps" | "chaos" | "status" | "controls";
 
 const SECTIONS: { id: SectionId; label: string; icon: typeof Target }[] = [
   { id: "basics", label: "The basics", icon: Target },
   { id: "cubes", label: "Cube types", icon: Boxes },
   { id: "scoring", label: "Scoring", icon: Gauge },
   { id: "cards", label: "Spell cards", icon: BookOpen },
+  { id: "warps", label: "Board warps", icon: Shuffle },
   { id: "chaos", label: "Chaos rules", icon: Swords },
   { id: "status", label: "Cube hazards", icon: Layers },
   { id: "controls", label: "Controls", icon: Keyboard },
@@ -73,6 +77,80 @@ const HAZARDS: { name: string; text: string; blocks: boolean }[] = [
   { name: "Decoy", text: "The cube shows a steady wrong letter. It is still playable, and the real letter is the one that scores.", blocks: false },
   { name: "Static", text: "The face crackles with static noise. It is still playable and counts as its real letter.", blocks: false },
   { name: "Inked", text: "Obsidian ink covers the cube's top face so it is harder to read. Still playable.", blocks: false },
+];
+
+type WarpFamily = "rearrange" | "beat" | "rewrite" | "resize" | "portal" | "looks";
+
+/** Status effects that keep moving letters on a beat; every other timed status only changes how the picture looks. */
+const BEAT_STATUSES = new Set([
+  "LETTER_HOP",
+  "MUSICAL_CHAIRS",
+  "LETTER_MUTATE",
+  "BOARD_TWIRL",
+  "TRAY_FLIPFLOP",
+  "ROW_RUMBA",
+  "CONGA_LINE",
+  "RIFFLE_HOUR",
+  "ROUNDABOUT",
+]);
+
+/** Which of the six families a chaos relic (#101 - #200) belongs to. Anything unlisted counts as a look. */
+function warpFamily(card: CardDefinition): WarpFamily {
+  switch (card.effectKey) {
+    case "CHAOS_BOARD_OP":
+      return "rearrange";
+    case "CHAOS_NAME_BOARD":
+    case "CHAOS_REWRITE":
+    case "AOE_ENEMIES_TILE_STATUS": // Phantom Letters: cubes show a false letter for a few seconds
+      return "rewrite";
+    case "CHAOS_RESIZE":
+      return "resize";
+    case "CHAOS_SPECIALS":
+      return "portal";
+    case "CHAOS_STATUS":
+      return BEAT_STATUSES.has(String(card.params.status)) ? "beat" : "looks";
+    default:
+      return "looks";
+  }
+}
+
+const WARP_FAMILIES: { id: WarpFamily; name: string; text: string; examples: string }[] = [
+  {
+    id: "rearrange",
+    name: "Rearrangers",
+    text: "Move the letters once and they stay where they land: flip, rotate, mirror, spiral, sort or shuffle the tray.",
+    examples: "Upside-Down Cake, Neat Freak, Vowel Heart, Slot Machine",
+  },
+  {
+    id: "beat",
+    name: "Beat movers",
+    text: "Keep moving or changing letters on a beat for 8 to 9 seconds: rows slide, rings spin, the tray flips or is riffled. The letters stay wherever they were when it stops.",
+    examples: "Row Rumba, Roundabout, Musical Chairs, Letter Hopscotch",
+  },
+  {
+    id: "rewrite",
+    name: "Rewrites",
+    text: "Paint other letters over the tray for 7 to 9 seconds: a player's name, a phrase, every letter bumped along the alphabet, a flood of vowels, false letters. The real letters come back when it ends.",
+    examples: "Name in Lights, Banana Republic, Caesar's Salad, Phantom Letters",
+  },
+  {
+    id: "resize",
+    name: "Tray resizers",
+    text: "Squeeze the tray down to 2x2 or grow it to 10x10 for 6 to 12 seconds, or make it jump through several sizes. It returns to 5x5 afterwards.",
+    examples: "Pocket Tray, Sky-High Tray, Growing Pains, Blinking Tray",
+  },
+  {
+    id: "portal",
+    name: "Portal storms",
+    text: "Open pairs of linked portals across the tray for 8 to 11 seconds, so a word can leap from one side to the other.",
+    examples: "Portal Party, Portal Rain, Wormhole Weekend",
+  },
+  {
+    id: "looks",
+    name: "Looks and wobbles",
+    text: "Change the picture only. Cubes jiggle, shrink, spin or duck, the tray sways, leans or rumbles, and the whole screen turns negative, sepia, black and white, blurry or rainbow. Letters and scores stay exactly as they were.",
+    examples: "Jelly Cubes, Leaning Tower, Film Noir, Rainbow Roll",
+  },
 ];
 
 function Section({
@@ -170,6 +248,19 @@ export function HelpModal({ open, onClose }: { open: boolean; onClose: () => voi
     relic: CARD_CATALOG.filter((c) => c.category === "RELIC").length,
   };
 
+  // The chaos relics are #101 and up; the rest of the catalog is the core 100.
+  const chaosRelics = CARD_CATALOG.filter((c) => Number(c.id) > 100);
+  const warpCounts = chaosRelics.reduce<Record<WarpFamily, number>>(
+    (acc, c) => {
+      acc[warpFamily(c)] += 1;
+      return acc;
+    },
+    { rearrange: 0, beat: 0, rewrite: 0, resize: 0, portal: 0, looks: 0 }
+  );
+  const rivalOnly = chaosRelics.filter((c) => c.targetScope === "ALL_ENEMIES").length;
+  const everyTray = chaosRelics.filter((c) => c.targetScope === "GLOBAL_ALL").length;
+  const boardOnlyCount = CARD_CATALOG.filter(isBoardOnlyCard).length;
+
   const lengthRows = [3, 4, 5, 6, 7, 8].map((n) => [n, getBaseLengthScore(n)] as const);
   const comboRows = [1, 2, 3, 4, 5, 6, 7].map((n) => [n, getComboMultiplier(n)] as const);
   const letterTiers: [string, string][] = [
@@ -247,10 +338,23 @@ export function HelpModal({ open, onClose }: { open: boolean; onClose: () => voi
                 <li>Words need at least 3 letters (4 if the host chose 4+), and each word scores once per match.</li>
                 <li>Matches last 90, 120 or 180 seconds, set by the host. The highest score wins.</li>
                 <li>
-                  Pick <strong>Magic</strong> mode for {CARD_CATALOG.length} auto-casting spell cards, special cubes and combo distractions, or <strong>Classic</strong> mode for a pure 5&times;5 word game with no spells.
+                  There are three game modes. <strong>Magic</strong> uses all {CARD_CATALOG.length} auto-casting
+                  spell cards, special cubes and combo distractions. <strong>Board Chaos</strong> and{" "}
+                  <strong>Classic</strong> are described next.
                 </li>
                 <li>
-                  <strong>Board Chaos</strong> keeps the spells but only the ones that warp the trays: no spell can add, steal, drain or multiply a single point, and a combo can never be broken or boosted by a card. Only words score.
+                  <strong>Board Chaos</strong> keeps spell cards but only the {boardOnlyCount} that never touch a
+                  score: the board warps below, plus freezes, ink, shields, hints and traps. No card can add,
+                  steal, drain or multiply a single point, and a combo can never be broken or boosted by a
+                  card. Only words score.
+                </li>
+                <li>
+                  <strong>Classic</strong> is a pure 5&times;5 word game with no spells.
+                </li>
+                <li>
+                  Opened an <strong>invite link</strong>? Only Join is lit and pulsing, so you step straight into
+                  your friend&rsquo;s room. Press &ldquo;Play on my own&rdquo; in the banner to unlock the other
+                  buttons again.
                 </li>
                 <li>Words must be real English words. The input bar shows READY, NO PATH or USED as you type.</li>
                 <li>In Magic mode, the surge bar under the tray fills as you score and hits the leader with a free distraction when full.</li>
@@ -342,7 +446,11 @@ export function HelpModal({ open, onClose }: { open: boolean; onClose: () => voi
                   ["Curses", counts.curse, "Hit one rival's tray: freeze, ink, glitch, disable, explode."],
                   ["Quick play", counts.quick, "Fast one-off effects."],
                   ["Traps", counts.trap, "Set face-down. Each one springs on its own when its trigger happens."],
-                  ["AOE relics", counts.relic, "Hit every rival, or change the rules for everyone at once."],
+                  [
+                    "AOE relics",
+                    counts.relic,
+                    `Hit every rival, or change the rules for everyone at once. The last ${chaosRelics.length} are board warps.`,
+                  ],
                 ].map(([name, n, text]) => (
                   <li key={name as string} className="rounded-lg bg-[#fffaf0] p-2.5 ring-1 ring-[#e2d5ba]">
                     <div className="text-[13px] font-bold text-[#241e1a]">
@@ -358,6 +466,58 @@ export function HelpModal({ open, onClose }: { open: boolean; onClose: () => voi
                 is set face-down and springs when a rival casts a curse at you; you can have 1
                 armed at a time.
               </p>
+            </Section>
+
+            <Section id="warps" title="Board warps">
+              <p>
+                Cards #101 to #200 are <strong>chaos relics</strong>: {chaosRelics.length} area spells that
+                scramble the trays and bend the picture, and never change a score. They fall into six
+                families:
+              </p>
+              <ul className="grid gap-2 sm:grid-cols-2">
+                {WARP_FAMILIES.map((f) => (
+                  <li key={f.id} className="rounded-lg bg-[#fffaf0] p-2.5 ring-1 ring-[#e2d5ba]">
+                    <div className="text-[13px] font-bold text-[#241e1a]">
+                      {f.name} <span className="font-mono-num text-[#8a5a12]">{warpCounts[f.id]}</span>
+                    </div>
+                    <p className="text-[12.5px] leading-snug text-[#53473a]">{f.text}</p>
+                    <p className="mt-1 text-[11.5px] italic text-[#7b6a55]">{f.examples}</p>
+                  </li>
+                ))}
+              </ul>
+              <ul className="list-disc space-y-1.5 pl-5">
+                <li>
+                  <strong>Who gets hit.</strong> {rivalOnly} relics hit every rival, and a Shield or a trap can
+                  still stop them. The other {everyTray} are <strong>global</strong>: every tray changes, yours
+                  too, and nothing can block them.
+                </li>
+                <li>
+                  <strong>Names on the tray.</strong> Name relics repeat a name across every cube, so only
+                  those letters show. Your name, each rival&rsquo;s own, the next player&rsquo;s, everyone&rsquo;s
+                  in turn, or a phrase like HELLOWORLD. The real letters return when it ends.
+                </li>
+                <li>
+                  <strong>Tray size.</strong> A tray can shrink to 2&times;2 or grow to 10&times;10, and some relics
+                  step through several sizes. When your size changes, the word you were typing or swiping is
+                  cleared.
+                </li>
+                <li>
+                  <strong>Letters in motion.</strong> A word is checked against the tray as it is at the
+                  instant you forge it. If the letters shifted under your swipe, the game looks for the word
+                  anywhere on the tray as it now stands; if it is not there any more, the word is turned
+                  down, so keep reading the tray while it moves.
+                </li>
+                <li>
+                  <strong>What comes back.</strong> Names, rewrites, portals, tray sizes and every look go back to
+                  normal on their own. Letters moved by a rearranger or a beat mover stay where they ended up.
+                </li>
+                <li>
+                  <strong>In Board Chaos mode</strong> the deck is these {chaosRelics.length} relics plus{" "}
+                  {boardOnlyCount - chaosRelics.length} core cards that never touch a score, such as freezes,
+                  ink, shields, hints and traps. Nothing in it adds or removes a point. The chaos relics turn up a little less often than the core cards, so the
+                  table is never all chaos.
+                </li>
+              </ul>
             </Section>
 
             <Section id="chaos" title="Chaos rules">
@@ -381,11 +541,9 @@ export function HelpModal({ open, onClose }: { open: boolean; onClose: () => voi
                   from the sky into its place.
                 </li>
                 <li>
-                  <strong>Chaos relics bend the board, never the score.</strong> The last 100 relics
-                  (#101 to #200) move or sort letters around, spell a name or a word over the whole tray,
-                  grow the tray to 10&times;10 or shrink it to 2&times;2, make the cubes dance, or
-                  wobble and recolour the whole picture. Everything goes back to normal when the effect ends, and your points never
-                  change. If your tray changes size, the word you were typing is cleared.
+                  <strong>Chaos relics bend the board, never the score.</strong> Cards #101 to #200 move
+                  letters, spell names over the tray, resize it, make the cubes dance and recolour the
+                  screen. Your points never change. The six families are listed under Board warps.
                 </li>
                 <li>
                   <strong>Shield and Grace Ward.</strong> A shield absorbs one hostile spell. After a
