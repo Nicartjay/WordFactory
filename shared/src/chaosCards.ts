@@ -312,7 +312,7 @@ export const CHAOS_CARDS: readonly CardDefinition[] = [
   chaos("142", "Tipsy Tray", "GLOBAL_ALL", 1, "GOLD", "CHAOS_STATUS",
     { status: "TIPSY_TRAY", durationMs: 10000, label: "Tipsy Tray" },
     "TIPSY",
-    "For 10 seconds every tray sways and staggers like it has had one too many.",
+    "For 10 seconds every tray lurches, skids and nearly tips over like it has had far too many.",
     "It swears it is fine. It is leaning on the table.",
     "chalice", "QUAKE"),
   chaos("143", "Rolling Seas", "GLOBAL_ALL", 2, "FROST", "CHAOS_STATUS",

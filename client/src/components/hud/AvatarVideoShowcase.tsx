@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { RotateCcw, Volume2, VolumeX } from "lucide-react";
 import { useGameStore } from "../../store/gameStore";
 import { resolveAvatarPreset } from "./WizardAvatar";
+import { cachedVideoUrl } from "../../preload/assetPreload";
 
 interface AvatarVideoShowcaseProps {
   avatar: string;
@@ -116,7 +117,7 @@ export function AvatarVideoShowcase({
           <video
             key={preset.id}
             ref={videoRef}
-            src={preset.video}
+            src={cachedVideoUrl(preset.video)}
             poster={preset.poster}
             playsInline
             preload="auto"

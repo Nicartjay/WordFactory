@@ -3,6 +3,7 @@ import {
   calculateWordScore,
   CARD_CATALOG,
   CARD_MAP,
+  flavorForCard,
   generateBoard,
   getComboMultiplier,
   isBoardOnlyCard,
@@ -1161,6 +1162,37 @@ describe("Card text honesty and rule twists", () => {
       }
     });
 
+    it("every relic that moves or changes cubes stamps its own choreography on the cubes it touches", () => {
+      const touched = (cardId: string) => {
+        const { room, p1, p2 } = createTestRoom();
+        run(cardId, p1, room);
+        return p2.board.filter((t) => t.flightOp !== undefined);
+      };
+      // a few of each family: movers, name boards, rewrites, resizes, runes and the old tray-wide relics
+      for (const id of ["101", "102", "106", "110", "113", "115", "117", "118", "122", "123", "124", "127", "128", "129", "135", "151", "165", "181", "186"]) {
+        const cubes = touched(id);
+        expect(cubes.length, `${id} ${CARD_MAP.get(id)!.name}`).toBeGreaterThan(0);
+        for (const t of cubes) expect(t.flightOp, id).toBe(flavorForCard(CARD_MAP.get(id)!));
+        // every stamped cube carries a trick number, so a client never replays an old trick
+        for (const t of cubes) expect(t.flightSeq ?? 0, id).toBeGreaterThan(0);
+      }
+      // Lazy Susan and Tilt-A-Whirl are the same board trick but have their own look
+      expect(touched("127")[0].flightOp).not.toBe(touched("106")[0].flightOp);
+      expect(touched("126")[0].flightOp).not.toBe(touched("107")[0].flightOp);
+    });
+
+    it("a cast always stamps a flight number bigger than the one the tray already showed", () => {
+      const { room, p1, p2 } = createTestRoom();
+      run("128", p1, room);
+      const first = p2.board[0].flightSeq as number;
+      run("128", p1, room);
+      expect(p2.board[0].flightSeq as number).toBeGreaterThan(first);
+      run("122", p1, room); // a rewrite after a flight still beats it
+      const changed = p2.board.filter((t) => t.flightOp === flavorForCard(CARD_MAP.get("122")!));
+      expect(changed.length).toBeGreaterThan(0);
+      for (const t of changed) expect(t.flightSeq as number).toBeGreaterThan(first + 1);
+    });
+
     it("every second-wave board relic keeps the tray at 25 cubes with the same letters, or a deliberate rewrite", () => {
       const rewrites = new Set(["159", "160", "161", "165", "166", "167", "182", "183", "186", "187"]);
       const resizes = new Set(["162", "163", "164", "184", "185"]);
@@ -1411,12 +1443,12 @@ describe("Board Chaos ruleset (spells never touch a score)", () => {
     return { room, p1, p2: j2.player, callbacks };
   };
 
-  it("deals a starter card from the score-free pool and keeps cards flowing", () => {
+  it("opens a match with no spell at all: the first card is earned by the first word", () => {
     const { room, p1, p2, callbacks } = setup();
     startMatch(room, callbacks, 0);
     for (const p of [p1, p2]) {
-      expect(p.hand.length + p.stats.magicCast).toBeGreaterThan(0);
-      for (const inst of p.hand) expect(isBoardOnlyCard({ id: inst.cardId }), inst.cardId).toBe(true);
+      expect(p.hand.length).toBe(0);
+      expect(p.stats.magicCast).toBe(0);
     }
   });
 

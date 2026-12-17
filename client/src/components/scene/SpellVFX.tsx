@@ -2,12 +2,15 @@ import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import type { VfxBurst } from "../../store/gameStore";
+import { prefersReducedMotion } from "./cubeMotion";
 
 interface SpellVFXProps {
   wordBurstSeq: number;
   vfxBursts: VfxBurst[];
   hasShield: boolean;
   fogActive: boolean;
+  /** Epoch ms until which an Eclipse passes over the tray (0 when there is none). */
+  eclipseUntil: number;
   bloodMoon: boolean;
   zeroGravity: boolean;
   finished: boolean;
@@ -20,12 +23,47 @@ const DUMMY = new THREE.Object3D();
 
 /** x, y, z, size, start angle, spin rate (rad/s), opacity of each fog sprite */
 const FOG_CLOUDS: readonly (readonly [number, number, number, number, number, number, number])[] = [
-  [-1.2, 0.0, -1.1, 5.6, 0.0, 0.06, 0.82],
-  [1.3, 0.1, -0.6, 6.0, 1.9, -0.05, 0.8],
-  [0.0, 0.2, 1.0, 6.6, 3.4, 0.04, 0.85],
-  [-1.3, 0.06, 1.3, 5.2, 4.6, -0.07, 0.78],
-  [1.5, 0.04, 1.2, 5.4, 2.6, 0.05, 0.78],
+  [-1.2, 0.0, -1.1, 5.6, 0.0, 0.06, 0.97],
+  [1.3, 0.1, -0.6, 6.0, 1.9, -0.05, 0.96],
+  [0.0, 0.2, 1.0, 6.6, 3.4, 0.04, 1.0],
+  [-1.3, 0.06, 1.3, 5.2, 4.6, -0.07, 0.95],
+  [1.5, 0.04, 1.2, 5.4, 2.6, 0.05, 0.95],
 ];
+
+// =====================================================================================
+// Eclipse: the moon's shadow. A round shadow slides across the table and over the tray, so dark at its heart that the
+// letters nearly vanish (like the fog), with a soft twilight edge, then moves on and lets the light back.
+// =====================================================================================
+/** Radius in world units of the whole shadow, soft edge included (the dark heart is a little over half of it). */
+const SHADOW_R = 8.5;
+let shadowTex: THREE.CanvasTexture | null = null;
+
+function shadowTexture(): THREE.CanvasTexture {
+  if (shadowTex) return shadowTex;
+  const size = 512;
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = size;
+  const c = cv.getContext("2d")!;
+  const h = size / 2;
+  const g = c.createRadialGradient(h, h, 0, h, h, h);
+  g.addColorStop(0, "rgba(5,3,14,0.98)");
+  g.addColorStop(0.55, "rgba(7,5,18,0.96)");
+  g.addColorStop(0.68, "rgba(10,7,26,0.7)");
+  g.addColorStop(0.82, "rgba(16,11,38,0.28)");
+  g.addColorStop(0.93, "rgba(22,15,48,0.08)");
+  g.addColorStop(1, "rgba(22,15,48,0)");
+  c.fillStyle = g;
+  c.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  shadowTex = t;
+  return t;
+}
+
+const smooth = (a: number, b: number, x: number) => {
+  const u = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return u * u * (3 - 2 * u);
+};
 
 let fogTextureCache: THREE.Texture | null = null;
 /** The fog sprite is a painted RGBA cloud (public/vfx/fog.webp); it fades in as soon as the file decodes. */
@@ -67,6 +105,7 @@ export function SpellVFX({
   vfxBursts,
   hasShield,
   fogActive,
+  eclipseUntil,
   bloodMoon,
   zeroGravity,
   finished,
@@ -77,6 +116,10 @@ export function SpellVFX({
   const ringMatRef = useRef<THREE.MeshBasicMaterial>(null!);
   const shieldRef = useRef<THREE.Mesh>(null!);
   const fogGroupRef = useRef<THREE.Group>(null!);
+  const shadowMap = useMemo(() => shadowTexture(), []);
+  const shadeRef = useRef<THREE.Mesh>(null!);
+  const shadeMatRef = useRef<THREE.MeshBasicMaterial>(null!);
+  const eclipseClock = useRef({ start: 0, until: 0, tilt: 0 });
   const fogTexture = useMemo(() => loadFogTexture(), []);
   const confettiRef = useRef<THREE.InstancedMesh>(null!);
   const zeroGMotesRef = useRef<THREE.InstancedMesh>(null!);
@@ -136,6 +179,7 @@ export function SpellVFX({
       GLITCH: "#22F0FF",
       EXPLOSION: "#FB923C",
       FOG: "#94A3B8",
+      ECLIPSE: "#7C6AC7",
       INK: "#4C1D95",
       QUAKE: "#EF4444",
       VORTEX: "#A855F7",
@@ -216,6 +260,31 @@ export function SpellVFX({
           const breathe = 1 + Math.sin(t * 0.7 + i * 1.9) * 0.05;
           cloud.scale.setScalar(breathe);
         });
+      }
+    }
+
+    // Eclipse: the moon's shadow rolls in from one side of the table, slows over the tray and sits there almost
+    // black (the letters nearly vanish, like the fog), then rolls on out of the other side.
+    if (shadeRef.current) {
+      const nowMs = Date.now();
+      const on = eclipseUntil > nowMs;
+      shadeRef.current.visible = on;
+      if (on) {
+        const clock = eclipseClock.current;
+        if (clock.until !== eclipseUntil) {
+          clock.until = eclipseUntil;
+          clock.start = nowMs;
+          // each cast crosses the table on its own slant
+          clock.tilt = ((eclipseUntil % 977) / 977 - 0.5) * 0.8;
+        }
+        const total = Math.max(2000, eclipseUntil - clock.start);
+        const p = Math.min(1, Math.max(0, (nowMs - clock.start) / total));
+        const q = p * 2 - 1;
+        // quick on the way in and out, slow while it sits over the tray
+        const travel = prefersReducedMotion() ? 0 : 13 * q * (0.2 + 0.8 * q * q);
+        const fade = smooth(0, 0.05, p) * (1 - smooth(0.95, 1, p));
+        shadeRef.current.position.set(travel, 1.6, travel * clock.tilt);
+        shadeMatRef.current.opacity = fade;
       }
     }
 
@@ -311,6 +380,12 @@ export function SpellVFX({
           transparent
           opacity={0.34}
         />
+      </mesh>
+
+      {/* Eclipse: the moon's shadow, a round dark disc with a soft edge that crosses the table and the tray */}
+      <mesh ref={shadeRef} position={[0, 1.6, 0]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={4} visible={false} raycast={() => null}>
+        <planeGeometry args={[SHADOW_R * 2, SHADOW_R * 2]} />
+        <meshBasicMaterial ref={shadeMatRef} map={shadowMap} transparent opacity={0} depthWrite={false} toneMapped={false} />
       </mesh>
 
       {/* Swirling Arcane Fog: painted cloud sprites with real alpha, drifting over the tray */}

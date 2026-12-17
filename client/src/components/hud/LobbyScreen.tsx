@@ -93,6 +93,7 @@ export function LobbyScreen({ initialJoinCode = "" }: { initialJoinCode?: string
   // ==================== INSIDE MULTIPLAYER ROOM LOBBY ====================
   if (room && room.phase === "LOBBY") {
     const isClassicRoom = room.config.ruleset === "CLASSIC";
+    const isChaosRoom = room.config.ruleset === "BOARD_CHAOS";
     return (
       <div className="w-full h-full arcane-table-bg overflow-y-auto px-3 py-4 sm:py-6 flex flex-col items-center justify-center">
         {/* Walnut-framed tabletop room board */}
@@ -109,12 +110,18 @@ export function LobbyScreen({ initialJoinCode = "" }: { initialJoinCode?: string
                     className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider ${
                       isClassicRoom
                         ? "bg-[#241E1A] text-[#F4E9D2]"
+                        : isChaosRoom
+                        ? "bg-[#6E3B86] text-white"
                         : "bg-[#B87D1E] text-white"
                     }`}
                   >
                     {isClassicRoom ? (
                       <>
                         <Grid2x2 className="w-2.5 h-2.5" /> Classic
+                      </>
+                    ) : isChaosRoom ? (
+                      <>
+                        <Shuffle className="w-2.5 h-2.5" /> Board Chaos
                       </>
                     ) : (
                       <>
@@ -236,25 +243,22 @@ export function LobbyScreen({ initialJoinCode = "" }: { initialJoinCode?: string
                     <label className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#7B6D5D] mb-1">
                       Game Mode
                     </label>
-                    <div className="grid grid-cols-1 gap-1.5 min-[420px]:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-1.5 min-[420px]:grid-cols-3">
                       {(
                         [
                           {
                             id: "MAGIC" as Ruleset,
                             label: "Magic",
-                            hint: "Spells & special cubes",
                             icon: Sparkles,
                           },
                           {
                             id: "BOARD_CHAOS" as Ruleset,
                             label: "Board Chaos",
-                            hint: "Spells that only warp the board",
                             icon: Shuffle,
                           },
                           {
                             id: "CLASSIC" as Ruleset,
                             label: "Classic",
-                            hint: "No spells, normal game",
                             icon: Grid2x2,
                           },
                         ] as const
@@ -267,7 +271,7 @@ export function LobbyScreen({ initialJoinCode = "" }: { initialJoinCode?: string
                             type="button"
                             disabled={!isHost}
                             onClick={() => updateConfig({ ruleset: opt.id })}
-                            className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-left border transition-colors ${
+                            className={`flex min-w-0 flex-row items-center gap-2 rounded-lg px-2.5 py-2 text-left border transition-colors min-[420px]:flex-col min-[420px]:justify-start min-[420px]:gap-1 min-[420px]:px-1.5 min-[420px]:text-center ${
                               active
                                 ? opt.id === "MAGIC"
                                   ? "bg-[#B87D1E] text-white border-[#8E5F12]"
@@ -278,17 +282,8 @@ export function LobbyScreen({ initialJoinCode = "" }: { initialJoinCode?: string
                             } disabled:opacity-90`}
                           >
                             <Icon className="w-4 h-4 shrink-0" />
-                            <span className="min-w-0">
-                              <span className="block font-display text-xs font-extrabold leading-tight">
-                                {opt.label}
-                              </span>
-                              <span
-                                className={`block text-[10px] leading-tight truncate ${
-                                  active ? "opacity-90" : "text-[#7A6B5A]"
-                                }`}
-                              >
-                                {opt.hint}
-                              </span>
+                            <span className="whitespace-nowrap font-display text-xs font-extrabold leading-tight">
+                              {opt.label}
                             </span>
                           </button>
                         );
@@ -562,19 +557,16 @@ export function LobbyScreen({ initialJoinCode = "" }: { initialJoinCode?: string
                     {
                       id: "MAGIC" as Ruleset,
                       label: "Magic",
-                      hint: "Spells & special cubes",
                       icon: Sparkles,
                     },
                     {
                       id: "BOARD_CHAOS" as Ruleset,
                       label: "Board Chaos",
-                      hint: "Spells only warp the board",
                       icon: Shuffle,
                     },
                     {
                       id: "CLASSIC" as Ruleset,
                       label: "Classic",
-                      hint: "No spells, normal game",
                       icon: Grid2x2,
                     },
                   ] as const
@@ -589,7 +581,7 @@ export function LobbyScreen({ initialJoinCode = "" }: { initialJoinCode?: string
                       aria-checked={selected}
                       onClick={() => setPreferredRuleset(opt.id)}
                       disabled={inviteActive}
-                      className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60 ${
+                      className={`flex min-w-0 flex-row items-center gap-2 rounded-md px-2.5 py-2 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60 min-[420px]:flex-col min-[420px]:justify-start min-[420px]:gap-1 min-[420px]:px-1.5 min-[420px]:text-center ${
                         selected
                           ? opt.id === "MAGIC"
                             ? "bg-[#b87d1e] text-[#fffdf8] shadow-xs"
@@ -600,17 +592,8 @@ export function LobbyScreen({ initialJoinCode = "" }: { initialJoinCode?: string
                       }`}
                     >
                       <Icon className="h-4 w-4 shrink-0" />
-                      <span className="min-w-0">
-                        <span className="block font-display text-xs font-extrabold leading-tight">
-                          {opt.label}
-                        </span>
-                        <span
-                          className={`block text-[10px] leading-tight truncate ${
-                            selected ? "opacity-90" : "text-[#7a6a57]"
-                          }`}
-                        >
-                          {opt.hint}
-                        </span>
+                      <span className="whitespace-nowrap font-display text-xs font-extrabold leading-tight">
+                        {opt.label}
                       </span>
                     </button>
                   );

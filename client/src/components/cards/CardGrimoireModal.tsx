@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -19,11 +21,16 @@ import {
   type AnimationPlaybackControls,
   type MotionValue,
 } from "framer-motion";
-import { ArrowLeft, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Play, Search } from "lucide-react";
 import { CARD_CATALOG, CARD_MAP, type CardCategory, type CardDefinition } from "@wordfactory/shared";
 import { MagicCard } from "./MagicCard";
 import { GRIMOIRE_BOTTOM, GRIMOIRE_TOP, grimoireBox } from "./grimoireLayout";
 import { pageTransition } from "../transition/pageTransition";
+import { useGameStore } from "../../store/gameStore";
+import { wizardDisplayName } from "../hud/WizardAvatar";
+
+// The board film pulls in the 3D scene, so it is fetched only when someone asks to see a card on the board.
+const CardBoardPreview = lazy(() => import("./CardBoardPreview"));
 
 /**
  * The Arcane Grimoire: every duel card (200 of them) in a real-feeling leather spellbook.
@@ -368,7 +375,28 @@ function formatParam(key: string, v: number | string | boolean): string {
 }
 
 /** The enlarged card: the whole card at poster size, plus every detail the small face has to clip. */
-function CardDetail({ card, w, h, onClose }: { card: CardDefinition; w: number; h: number; onClose: () => void }) {
+function CardDetail({
+  card,
+  w,
+  h,
+  dir,
+  onClose,
+  onShowBoard,
+  onStep,
+  canPrev,
+  canNext,
+}: {
+  card: CardDefinition;
+  w: number;
+  h: number;
+  /** Which way the last step went (-1 back, 1 forward, 0 opened from the book): the new card slides in from that side. */
+  dir: number;
+  onClose: () => void;
+  onShowBoard: () => void;
+  onStep: (delta: number) => void;
+  canPrev: boolean;
+  canNext: boolean;
+}) {
   const wide = w >= 820;
   const sc = wide
     ? Math.max(1, Math.min(1.9, (h - 120) / 372, ((w - 96) * 0.46) / 240))
@@ -388,21 +416,57 @@ function CardDetail({ card, w, h, onClose }: { card: CardDefinition; w: number; 
       onClick={onClose}
     >
       <div className={`flex min-h-full items-center justify-center gap-6 px-4 py-14 sm:gap-10 ${wide ? "flex-row" : "flex-col"}`}>
-        <motion.div
-          initial={{ scale: 0.82, opacity: 0, y: 18 }}
-          animate={{ scale: 1, opacity: 1, y: 0 }}
-          transition={{ type: "spring", stiffness: 260, damping: 24 }}
-          onClick={(e) => e.stopPropagation()}
-          className="shrink-0"
-          style={{ width: 240 * sc, height: 372 * sc, filter: "drop-shadow(0 26px 40px rgba(0,0,0,0.65))" }}
-        >
-          <div style={{ width: 240, height: 372, transform: `scale(${sc})`, transformOrigin: "0 0" }}>
-            <MagicCard card={card} size="full" flightSec={6} />
-          </div>
-        </motion.div>
+        <div className="flex shrink-0 flex-col items-center gap-3">
+          <motion.div
+            key={card.id}
+            initial={{ scale: 0.82, opacity: 0, y: 18, x: dir * 70 }}
+            animate={{ scale: 1, opacity: 1, y: 0, x: 0 }}
+            transition={{ type: "spring", stiffness: 260, damping: 24 }}
+            onClick={(e) => e.stopPropagation()}
+            className="shrink-0"
+            style={{ width: 240 * sc, height: 372 * sc, filter: "drop-shadow(0 26px 40px rgba(0,0,0,0.65))" }}
+          >
+            <div style={{ width: 240, height: 372, transform: `scale(${sc})`, transformOrigin: "0 0" }}>
+              <MagicCard card={card} size="full" flightSec={6} />
+            </div>
+          </motion.div>
+
+          {/* on a narrow screen the info panel sits below the fold, so the button is repeated right under the card */}
+          {!wide && (
+            <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => onStep(-1)}
+                disabled={!canPrev}
+                aria-label="Previous card"
+                className="flex h-8 w-9 items-center justify-center rounded-lg bg-[#241a12]/85 text-[#f4e9d2] shadow-md transition-colors hover:bg-[#241a12] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e2b659] disabled:cursor-default disabled:opacity-30"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onShowBoard}
+                className="flex items-center gap-1.5 rounded-lg bg-[#7a5422] px-4 py-1.5 text-xs font-bold text-[#fff8e6] shadow-md ring-1 ring-[#e2b659]/60 transition-colors hover:bg-[#8d6229] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e2b659]"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Show on the board
+              </button>
+              <button
+                type="button"
+                onClick={() => onStep(1)}
+                disabled={!canNext}
+                aria-label="Next card"
+                className="flex h-8 w-9 items-center justify-center rounded-lg bg-[#241a12]/85 text-[#f4e9d2] shadow-md transition-colors hover:bg-[#241a12] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e2b659] disabled:cursor-default disabled:opacity-30"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
 
         <motion.div
-          initial={{ opacity: 0, x: wide ? 26 : 0, y: wide ? 0 : 16 }}
+          key={`panel-${card.id}`}
+          initial={{ opacity: 0, x: wide ? 26 + dir * 24 : 0, y: wide ? 0 : 16 }}
           animate={{ opacity: 1, x: 0, y: 0 }}
           transition={{ delay: 0.08, duration: 0.28 }}
           onClick={(e) => e.stopPropagation()}
@@ -465,7 +529,16 @@ function CardDetail({ card, w, h, onClose }: { card: CardDefinition; w: number; 
               </p>
             </div>
 
-            <div className="awf-strip flex justify-end px-5 py-2.5">
+            <div className="awf-strip flex items-center justify-between gap-3 px-5 py-2.5">
+              <button
+                type="button"
+                onClick={onShowBoard}
+                aria-label={`Show ${card.name} on the board`}
+                className="flex items-center gap-1.5 rounded-lg bg-[#7a5422] px-4 py-1.5 text-xs font-bold text-[#fff8e6] shadow-md ring-1 ring-[#e2b659]/60 transition-colors hover:bg-[#8d6229] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e2b659]"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Show on the board
+              </button>
               <button
                 type="button"
                 onClick={onClose}
@@ -1230,6 +1303,20 @@ function Grimoire({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState(0);
   const lastMove = useRef({ from: 0, to: 0 });
   const [focused, setFocused] = useState<CardDefinition | null>(null);
+  // the card is hidden while its spell plays out on a tray; `focused` stays so the card comes back afterwards
+  const [previewing, setPreviewing] = useState(false);
+  // which way the card was last stepped, so the next one slides in from that side
+  const [stepDir, setStepDir] = useState(0);
+  const playerName = useGameStore((st) => st.playerName);
+  const avatar = useGameStore((st) => st.avatar);
+  const previewNames = useMemo(
+    () => ({
+      caster: wizardDisplayName(playerName, avatar),
+      rival: "Rival",
+      all: `${wizardDisplayName(playerName, avatar)}RivalOne RivalTwo`.replace(/\s/g, ""),
+    }),
+    [playerName, avatar]
+  );
   const [query, setQuery] = useState("");
   const [highlightId, setHighlightId] = useState<string | null>(null);
 
@@ -1283,19 +1370,45 @@ function Grimoire({ onClose }: { onClose: () => void }) {
     if (pi >= 0) jump(pi);
   };
 
+  // every card in the order the book shows them, so Next and Previous follow the pages
+  const bookCards = useMemo(() => pages.flatMap((p) => (p.kind === "cards" ? p.cards : [])), [pages]);
+  const focusedAt = focused ? bookCards.findIndex((c) => c.id === focused.id) : -1;
+  const canPrev = focusedAt > 0;
+  const canNext = focusedAt >= 0 && focusedAt < bookCards.length - 1;
+
+  /** Opens the card `delta` places further on (or back) and turns the book behind it to that card's page. */
+  const stepCard = useCallback(
+    (delta: number) => {
+      const next = bookCards[focusedAt + delta];
+      if (focusedAt < 0 || !next) return;
+      setStepDir(delta < 0 ? -1 : 1);
+      setFocused(next);
+      setHighlightId(next.id);
+      const pi = pages.findIndex((p) => p.kind === "cards" && p.cards.some((c) => c.id === next.id));
+      if (pi >= 0) jump(pi);
+    },
+    [bookCards, focusedAt, pages, jump],
+  );
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (previewing) return; // the board film handles its own Escape and goes back to the card
       if (e.key === "Escape") {
         if (focused) setFocused(null);
         else onClose();
-      } else if (!focused && (e.target as HTMLElement)?.tagName !== "INPUT") {
-        if (e.key === "ArrowRight") go(s + 1);
-        else if (e.key === "ArrowLeft") go(s - 1);
+      } else if ((e.target as HTMLElement)?.tagName !== "INPUT") {
+        if (e.key === "ArrowRight") {
+          if (focused) stepCard(1);
+          else go(s + 1);
+        } else if (e.key === "ArrowLeft") {
+          if (focused) stepCard(-1);
+          else go(s - 1);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [focused, go, onClose, s]);
+  }, [focused, previewing, go, onClose, s, stepCard]);
 
   return (
     <div role="dialog" aria-modal="true" aria-label="Arcane Grimoire" className="fixed inset-0 z-50 overflow-hidden">
@@ -1329,7 +1442,10 @@ function Grimoire({ onClose }: { onClose: () => void }) {
             lastMove={lastMove}
             highlightId={highlightId}
             activeSection={activeSection}
-            onPick={setFocused}
+            onPick={(c) => {
+              setStepDir(0);
+              setFocused(c);
+            }}
             onJump={jump}
             aimX={aimX}
             aimY={aimY}
@@ -1402,8 +1518,57 @@ function Grimoire({ onClose }: { onClose: () => void }) {
 
       {/* enlarged card with every detail */}
       <AnimatePresence>
-        {focused && <CardDetail key={focused.id} card={focused} w={w} h={h} onClose={() => setFocused(null)} />}
+        {focused && !previewing && (
+          <CardDetail
+            key="detail"
+            card={focused}
+            w={w}
+            h={h}
+            dir={stepDir}
+            onClose={() => setFocused(null)}
+            onShowBoard={() => setPreviewing(true)}
+            onStep={stepCard}
+            canPrev={canPrev}
+            canNext={canNext}
+          />
+        )}
+        {focused && previewing && (
+          <Suspense
+            key={`film-${focused.id}`}
+            fallback={
+              <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/85 text-sm font-semibold text-[#e9dcc0]">
+                Setting the tray
+              </div>
+            }
+          >
+            <CardBoardPreview card={focused} names={previewNames} onDone={() => setPreviewing(false)} />
+          </Suspense>
+        )}
       </AnimatePresence>
+
+      {/* on a wide screen the card buttons sit at the screen edges; on a phone they sit under the card */}
+      {focused && !previewing && w >= 820 && (
+        <>
+          <button
+            type="button"
+            onClick={() => stepCard(-1)}
+            disabled={!canPrev}
+            aria-label="Previous card"
+            className="absolute left-5 top-1/2 z-[45] flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-lg bg-[#241a12]/85 text-[#f4e9d2] shadow-lg ring-1 ring-[#e2b659]/40 backdrop-blur-sm transition-colors hover:bg-[#241a12] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e2b659] disabled:cursor-default disabled:opacity-30"
+          >
+            <ChevronLeft className="h-6 w-6" />
+          </button>
+          <button
+            type="button"
+            onClick={() => stepCard(1)}
+            disabled={!canNext}
+            aria-label="Next card"
+            className="absolute right-5 top-1/2 z-[45] flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-lg bg-[#241a12]/85 text-[#f4e9d2] shadow-lg ring-1 ring-[#e2b659]/40 backdrop-blur-sm transition-colors hover:bg-[#241a12] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e2b659] disabled:cursor-default disabled:opacity-30"
+          >
+            <ChevronRight className="h-6 w-6" />
+          </button>
+        </>
+      )}
     </div>
   );
 }

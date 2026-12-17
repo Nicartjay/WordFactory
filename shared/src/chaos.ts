@@ -45,6 +45,8 @@ export type ChaosBoardOp =
 export interface ChaosOpOptions {
   /** SWAP_PAIRS: how many pairs of cubes trade places. */
   count?: number;
+  /** The choreography the cubes play (a key of FLAVORS in cubeMotion.ts); the plain board trick when left out. */
+  flavor?: string;
 }
 
 export const MIN_BOARD_SIZE = 2;
@@ -52,19 +54,55 @@ export const MAX_BOARD_SIZE = 10;
 
 const isVowel = (letter: string) => (VOWELS as readonly string[]).includes(letter.toUpperCase());
 
+/** The number the next board trick stamps on the cubes it moves: always bigger than any trick before it. */
+export function nextFlightSeq(board: BoardTile[]): number {
+  return board.reduce((top, t) => Math.max(top, t.flightSeq ?? 0), 0) + 1;
+}
+
+/**
+ * Marks cubes that change in place (a new letter, a new rune) with a choreography, so every client plays the spell's own
+ * animation on them instead of the plain sky drop. `floor` is the highest flight number the old tray carried, which keeps
+ * the new number bigger than anything a cube has already shown.
+ */
+export function stampMotion(board: BoardTile[], indices: Iterable<number>, flavor: string, floor = 0): void {
+  const seq = Math.max(nextFlightSeq(board), floor + 1);
+  for (const i of indices) {
+    const tile = board[i];
+    if (!tile) continue;
+    tile.flightSeq = seq;
+    tile.flightOp = flavor;
+    delete tile.flightFrom;
+  }
+}
+
 function cloneTile(tile: BoardTile): BoardTile {
   return { ...tile, status: tile.status ? { ...tile.status } : null };
 }
 
-/** Builds a board where position i holds the cube that used to sit at `from[i]` (the cube travels with its rune). */
-function place(board: BoardTile[], from: number[]): BoardTile[] {
+/**
+ * Builds a board where position i holds the cube that used to sit at `from[i]` (the cube travels with its rune).
+ * Every cube is stamped with this trick's `flightSeq`, and a cube that changed square also remembers where it came
+ * from (`flightFrom`), so the table can lift it out of the tray and fly it there. With `hopUnmoved`, a cube that
+ * stayed put hops on the spot, so a whole-tray trick lifts every cube; Swap Pairs leaves the cubes it did not
+ * touch standing still.
+ */
+function place(board: BoardTile[], from: number[], hopUnmoved = true, flavor?: string): BoardTile[] {
   const n = boardSize(board);
-  return from.map((src, i) => ({
-    ...cloneTile(board[src]),
-    index: i,
-    row: Math.floor(i / n),
-    col: i % n,
-  }));
+  const seq = nextFlightSeq(board);
+  return from.map((src, i) => {
+    const tile: BoardTile = {
+      ...cloneTile(board[src]),
+      index: i,
+      row: Math.floor(i / n),
+      col: i % n,
+    };
+    tile.flightSeq = seq;
+    if (flavor) tile.flightOp = flavor;
+    else delete tile.flightOp;
+    if (src !== i || hopUnmoved) tile.flightFrom = src;
+    else delete tile.flightFrom;
+    return tile;
+  });
 }
 
 function identity(count: number): number[] {
@@ -382,13 +420,15 @@ export function applyBoardOp(
       board.map((t) => ({ special: t.special, specialExpiresAt: t.specialExpiresAt })),
       rng
     );
-    return board.map((t, i) => {
+    const out = board.map((t, i) => {
       const next = cloneTile(t);
       next.special = runes[i].special;
       if (runes[i].specialExpiresAt !== undefined) next.specialExpiresAt = runes[i].specialExpiresAt;
       else delete next.specialExpiresAt;
       return next;
     });
+    stampMotion(out, identity(out.length), options.flavor ?? "SPECIAL_SHUFFLE");
+    return out;
   }
 
   if (op === "LETTERS_ONLY") {
@@ -396,14 +436,16 @@ export function applyBoardOp(
       board.map((t) => t.letter),
       rng
     );
-    return board.map((t, i) => {
+    const out = board.map((t, i) => {
       const next = cloneTile(t);
       next.letter = letters[i];
       return next;
     });
+    stampMotion(out, identity(out.length), options.flavor ?? "LETTERS_ONLY");
+    return out;
   }
 
-  return place(board, mappingFor(board, op, rng, options));
+  return place(board, mappingFor(board, op, rng, options), op !== "SWAP_PAIRS", options.flavor ?? op);
 }
 
 /** Indices whose letter or rune differs between two boards of the same size (what a viewer sees move). */
@@ -422,27 +464,41 @@ function freshLetter(index: number, rng: () => number): string {
 }
 
 /**
+ * Which old square each square of a resized tray comes from (-1 for a brand-new cube). The old tray sits in the
+ * middle of the new one; the extra row/column goes on the far side both ways, so growing 5 -> 10 and shrinking
+ * 10 -> 5 again puts every original cube back where it started. The table uses this to slide the surviving cubes
+ * into their new squares, bring the new ones in from the sides, and send the ones that no longer fit out of the tray.
+ */
+export function resizeSources(oldN: number, size: number): number[] {
+  const n = Math.max(MIN_BOARD_SIZE, Math.min(MAX_BOARD_SIZE, Math.round(size)));
+  const lead = Math.ceil(Math.abs(oldN - n) / 2);
+  const offset = oldN >= n ? lead : -lead;
+  const out: number[] = [];
+  for (let i = 0; i < n * n; i++) {
+    const oldR = Math.floor(i / n) + offset;
+    const oldC = (i % n) + offset;
+    out.push(oldR >= 0 && oldR < oldN && oldC >= 0 && oldC < oldN ? oldR * oldN + oldC : -1);
+  }
+  return out;
+}
+
+/**
  * Builds an N x N tray from an existing one. Cubes that still fit keep their place (the old tray is centred
  * over the new one), so a tray growing to 10x10 keeps its letters in the middle and a tray shrinking to 2x2
  * keeps the four middle cubes. New squares get fresh dice letters, and the vowel floor is topped up.
  */
-export function resizeBoard(board: BoardTile[], size: number, rng: () => number): BoardTile[] {
+export function resizeBoard(board: BoardTile[], size: number, rng: () => number, flavor?: string): BoardTile[] {
   const n = Math.max(MIN_BOARD_SIZE, Math.min(MAX_BOARD_SIZE, Math.round(size)));
   const oldN = boardSize(board);
-  // The old tray sits in the middle of the new one. The extra row/column goes on the far side both ways,
-  // so growing 5 -> 10 and shrinking 10 -> 5 again puts every original cube back where it started.
-  const lead = Math.ceil(Math.abs(oldN - n) / 2);
-  const offset = oldN >= n ? lead : -lead;
+  const sources = resizeSources(oldN, n);
   const fresh = new Set<number>();
 
   const out: BoardTile[] = [];
   for (let i = 0; i < n * n; i++) {
     const r = Math.floor(i / n);
     const c = i % n;
-    const oldR = r + offset;
-    const oldC = c + offset;
-    if (oldR >= 0 && oldR < oldN && oldC >= 0 && oldC < oldN) {
-      out.push({ ...cloneTile(board[oldR * oldN + oldC]), index: i, row: r, col: c });
+    if (sources[i] >= 0) {
+      out.push({ ...cloneTile(board[sources[i]]), index: i, row: r, col: c });
     } else {
       fresh.add(i);
       out.push({ index: i, row: r, col: c, letter: freshLetter(i, rng), special: "none", status: null });
@@ -466,6 +522,8 @@ export function resizeBoard(board: BoardTile[], size: number, rng: () => number)
       have++;
     }
   }
+  // every cube of the new tray names the spell's choreography, so the table knows how the cubes come in and go out
+  if (flavor) stampMotion(out, identity(out.length), flavor, board.reduce((top, t) => Math.max(top, t.flightSeq ?? 0), 0));
   return out;
 }
 
@@ -486,7 +544,8 @@ export function rewriteLetters(
   board: BoardTile[],
   pick: (tile: BoardTile, position: number) => string | null,
   now: number,
-  durationMs: number
+  durationMs: number,
+  flavor?: string
 ): number[] {
   const changed: number[] = [];
   board.forEach((tile, i) => {
@@ -498,6 +557,8 @@ export function rewriteLetters(
     tile.skyDropSeq = (tile.skyDropSeq ?? 0) + 1;
     changed.push(i);
   });
+  // the spell's own animation plays on the cubes that changed (the sky drop only plays when it has none)
+  if (flavor && changed.length > 0) stampMotion(board, changed, flavor);
   return changed;
 }
 
@@ -516,6 +577,7 @@ export function restoreRewrittenLetters(board: BoardTile[], now: number, force =
     tile.skyDropSeq = (tile.skyDropSeq ?? 0) + 1;
     changed.push(tile.index);
   }
+  if (changed.length > 0) stampMotion(board, changed, "REVERT");
   return changed;
 }
 

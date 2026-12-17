@@ -36,6 +36,18 @@ export interface BoardTile {
   special: SpecialTileType;
   status: TileStatusEffect | null;
   skyDropSeq?: number;
+  /**
+   * Set when a board trick (Diagonal Flip, Row Slide ...) moved this cube: the tray square it came from. The cube
+   * itself rides along with its rune, so a client can fly it from there to where it now sits.
+   */
+  flightFrom?: number;
+  /** Counts board tricks: every cube moved by the same trick shares one value, and a newer trick always has a bigger one. */
+  flightSeq?: number;
+  /**
+   * Names the choreography the cube plays for the trick that stamped `flightSeq` (see cubeMotion.ts): a flavor such as
+   * LAZY_SUSAN or SLOT, or a plain board trick name. A cube with no `flightFrom` that carries one changes in place.
+   */
+  flightOp?: string;
   /** Epoch ms when a temporary special (a card-made Cursed, Portal or Wild cube) reverts to "none". */
   specialExpiresAt?: number;
   /**
@@ -81,6 +93,7 @@ export type VfxType =
   | "GLITCH"
   | "EXPLOSION"
   | "FOG"
+  | "ECLIPSE"
   | "INK"
   | "QUAKE"
   | "VORTEX"
@@ -135,6 +148,7 @@ export type PlayerStatusEffectType =
   | "CAROUSEL_90"
   | "DIM_LANTERN"
   | "FOG_SCREEN"
+  | "ECLIPSE"
   | "SILENCED"
   | "HEAVY_TAX"
   | "WORD_LEECH"
@@ -201,6 +215,8 @@ export interface ActiveStatusEffect {
   /** BOARD_RESIZED only: the tray sizes it walks through, one per step (`step` is the one it is on). */
   sizes?: number[];
   step?: number;
+  /** The choreography of the card that made this effect (see cubeMotion.ts): its beats and resizes move cubes in its style. */
+  motion?: string;
   sourcePlayerId?: string;
 }
 

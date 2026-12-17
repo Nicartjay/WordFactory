@@ -4,7 +4,6 @@ import {
   boardSize,
   calculateWordScore,
   CARD_MAP,
-  changedTiles,
   clearLetterRewrite,
   cloneBoard,
   computeMatchAwards,
@@ -20,6 +19,7 @@ import {
   restoreRewrittenLetters,
   rulesetHasSpells,
   scrambleBoardTiles,
+  stampMotion,
   shuffleArray,
   solveBoardWords,
   validateExplicitPath,
@@ -75,13 +75,9 @@ export function startMatch(
   stopRoomTimers(room, callbacks);
 
   const now = Date.now();
-  const isMagic = rulesetHasSpells(room.config.ruleset);
-  const boardOnly = isBoardOnlyRuleset(room.config.ruleset);
   room.seed = Math.floor(Math.random() * 2_000_000_000);
   room.initialBoard = generateBoard(room.seed, room.config.chaosLevel, room.config.ruleset);
   room.lastResults = null;
-
-  const hasOpponents = room.players.size > 1;
 
   for (const player of room.players.values()) {
     player.viewingResults = false;
@@ -100,17 +96,7 @@ export function startMatch(
     player.oracleHintWord = null;
     player.hintWords = [];
     player.stats = createEmptyStats();
-
-    // Deal 1 starter card in Magic mode so players can duel with magic right away!
-    if (isMagic) {
-      const starter = drawRandomCardDefinition({
-        wordLength: 4,
-        combo: 1,
-        hasOpponents,
-        boardOnly,
-      });
-      giveCardToPlayer(player, starter, now, boardOnly);
-    }
+    // No starter spell: a match opens with empty hands, and the first card is earned by the first word.
   }
 
   if (countdownMs <= 0) {
@@ -161,7 +147,7 @@ function tickChaosEffects(
     wanted = resize.value ?? DEFAULT_BOARD_SIZE;
   }
   if (boardSize(player.board) !== wanted) {
-    player.board = resizeBoard(player.board, wanted, Math.random);
+    player.board = resizeBoard(player.board, wanted, Math.random, resize?.motion);
     player.shuffleSeq += 1;
     refreshHints(player, now);
     callbacks.notifyClearInput(room, player.id, `Your tray is now ${wanted}x${wanted}!`);
@@ -187,33 +173,31 @@ function tickChaosEffects(
     const total = player.board.length;
 
     if (eff.type === "LETTER_HOP") {
-      const before = player.board;
-      player.board = applyBoardOp(before, "SWAP_PAIRS", Math.random, {
+      player.board = applyBoardOp(player.board, "SWAP_PAIRS", Math.random, {
         count: Math.max(2, Math.round(total / 8)),
+        flavor: eff.motion,
       });
-      for (const i of changedTiles(before, player.board)) {
-        player.board[i].skyDropSeq = (player.board[i].skyDropSeq ?? 0) + 1;
-      }
+      // the swapped cubes fly to their new squares on their own (flightFrom), so they need no sky drop
     } else if (eff.type === "MUSICAL_CHAIRS") {
-      player.board = applyBoardOp(player.board, "SHIFT_ONE", Math.random);
+      player.board = applyBoardOp(player.board, "SHIFT_ONE", Math.random, { flavor: eff.motion });
       player.shuffleSeq += 1;
     } else if (eff.type === "BOARD_TWIRL") {
-      player.board = applyBoardOp(player.board, "ROTATE_CW", Math.random);
+      player.board = applyBoardOp(player.board, "ROTATE_CW", Math.random, { flavor: eff.motion });
       player.shuffleSeq += 1;
     } else if (eff.type === "TRAY_FLIPFLOP") {
-      player.board = applyBoardOp(player.board, "FLIP_UD", Math.random);
+      player.board = applyBoardOp(player.board, "FLIP_UD", Math.random, { flavor: eff.motion });
       player.shuffleSeq += 1;
     } else if (eff.type === "ROW_RUMBA") {
-      player.board = applyBoardOp(player.board, "ROW_SLIDE", Math.random);
+      player.board = applyBoardOp(player.board, "ROW_SLIDE", Math.random, { flavor: eff.motion });
       player.shuffleSeq += 1;
     } else if (eff.type === "CONGA_LINE") {
-      player.board = applyBoardOp(player.board, "COL_SLIDE", Math.random);
+      player.board = applyBoardOp(player.board, "COL_SLIDE", Math.random, { flavor: eff.motion });
       player.shuffleSeq += 1;
     } else if (eff.type === "RIFFLE_HOUR") {
-      player.board = applyBoardOp(player.board, "RIFFLE", Math.random);
+      player.board = applyBoardOp(player.board, "RIFFLE", Math.random, { flavor: eff.motion });
       player.shuffleSeq += 1;
     } else if (eff.type === "ROUNDABOUT") {
-      player.board = applyBoardOp(player.board, "RINGS_SPIN", Math.random);
+      player.board = applyBoardOp(player.board, "RINGS_SPIN", Math.random, { flavor: eff.motion });
       player.shuffleSeq += 1;
     } else if (eff.type === "LETTER_MUTATE") {
       const open = shuffleArray(
@@ -221,6 +205,7 @@ function tickChaosEffects(
         Math.random
       ).slice(0, Math.max(2, Math.round(total / 8)));
       for (const t of open) rerollTileLetter(player, t, Math.random);
+      stampMotion(player.board, open.map((t) => t.index), eff.motion ?? "MUTATION");
     } else {
       continue;
     }
@@ -303,7 +288,7 @@ export function tickRoom(room: ServerRoom, callbacks: EngineCallbacks): void {
   let privateDirty = false;
 
   for (const player of room.players.values()) {
-    // 0. In Magic mode, cards received (starter card, queued traps, cards held through a Silence) fire automatically
+    // 0. In Magic mode, cards received (earned by words, queued traps, cards held through a Silence) fire automatically
     if (rulesetHasSpells(room.config.ruleset)) {
       autoCastHand(room, player, callbacks);
     }

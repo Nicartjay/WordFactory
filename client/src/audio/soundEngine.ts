@@ -20,6 +20,13 @@ const BGM_CHORDS: { bass: number; arp: number[]; pad: number[] }[] = [
 const BGM_ARP_PATTERN = [0, 1, 2, 3, 4, 3, 2, 1];
 const BGM_VOLUME = 0.5;
 
+/** Which looping track is wanted: the waiting room, or the match itself (countdown to the final bell). */
+export type BgmScene = "room" | "game";
+/** Per-scene file; /audio/bgm.mp3 is the all-round fallback if a scene's own file is missing. */
+const BGM_FILES: Record<BgmScene, string> = { room: "/audio/bgm-room.mp3", game: "/audio/bgm-game.mp3" };
+const BGM_FALLBACK_FILE = "/audio/bgm.mp3";
+const BGM_FILE_VOLUME: Record<BgmScene, number> = { room: 0.28, game: 0.32 };
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -32,10 +39,14 @@ class SoundEngine {
   // --- background music
   private bgmEnabled = true;
   private bgmWanted = false;
+  private bgmScene: BgmScene = "game";
   private bgmTense = false;
   private bgmMode: "none" | "file" | "synth" = "none";
-  private bgmFileState: "unknown" | "loading" | "yes" | "no" = "unknown";
+  /** Resolved file for each scene ("" = none found, so the synth plays), probed once. */
+  private bgmUrl = new Map<BgmScene, string>();
+  private bgmProbing = false;
   private bgmAudio: HTMLAudioElement | null = null;
+  private bgmAudioUrl = "";
   private bgmMaster: GainNode | null = null;
   private bgmBus: AudioNode | null = null;
   private bgmTimer: ReturnType<typeof setInterval> | null = null;
@@ -220,10 +231,16 @@ class SoundEngine {
   }
 
   // ------------------------------------------------------------------ BGM
-  /** Match started: begin the looping background music (call from any user-gesture-driven flow). */
-  startBgm() {
+  /**
+   * Begin the looping background music for a scene (call from any user-gesture-driven flow). Calling it again with
+   * another scene swaps tracks; calling it with the scene already playing does nothing.
+   */
+  startBgm(scene: BgmScene = "game") {
+    const changed = this.bgmScene !== scene;
     this.bgmWanted = true;
+    this.bgmScene = scene;
     this.hookGestureUnlock();
+    if (changed && this.bgmMode !== "none") this.haltBgm();
     this.refreshBgm();
   }
 
@@ -269,27 +286,40 @@ class SoundEngine {
       return;
     }
     if (this.bgmMode !== "none") return;
-    if (this.bgmFileState === "loading") return;
-    if (this.bgmFileState === "unknown") {
-      this.bgmFileState = "loading";
-      void this.probeAudioFile("/audio/bgm.mp3").then((found) => {
-        this.bgmFileState = found ? "yes" : "no";
+    const url = this.bgmUrl.get(this.bgmScene);
+    if (url === undefined) {
+      if (this.bgmProbing) return;
+      this.bgmProbing = true;
+      const scene = this.bgmScene;
+      void this.resolveBgmUrl(scene).then((found) => {
+        this.bgmUrl.set(scene, found);
+        this.bgmProbing = false;
         this.refreshBgm();
       });
       return;
     }
-    if (this.bgmFileState === "yes") this.startFileBgm();
+    if (url) this.startFileBgm(url);
     else this.startSynthBgm();
   }
 
-  private startFileBgm() {
-    if (!this.bgmAudio) {
-      const a = new Audio("/audio/bgm.mp3");
+  /** The scene's own file, else the all-round file, else "" (the synth plays). */
+  private async resolveBgmUrl(scene: BgmScene): Promise<string> {
+    for (const url of [BGM_FILES[scene], BGM_FALLBACK_FILE]) {
+      if (await this.probeAudioFile(url)) return url;
+    }
+    return "";
+  }
+
+  private startFileBgm(url: string) {
+    if (!this.bgmAudio || this.bgmAudioUrl !== url) {
+      this.bgmAudio?.pause();
+      const a = new Audio(url);
       a.loop = true;
-      a.volume = 0.32;
       this.bgmAudio = a;
+      this.bgmAudioUrl = url;
     }
     const a = this.bgmAudio;
+    a.volume = BGM_FILE_VOLUME[this.bgmScene];
     a.playbackRate = this.bgmTense ? 1.06 : 1;
     this.bgmMode = "file";
     a.play().catch(() => {
@@ -447,7 +477,7 @@ class SoundEngine {
 
   // ------------------------------------------------------------------ AOE announcer
   /**
-   * Announces an AOE card (#081-#100). Plays /audio/aoe/{id}.mp3 (or .wav) when present,
+   * Announces an AOE card (#081-#200). Plays /audio/aoe/{id}.mp3 (or .wav) when present,
    * otherwise speaks the card name with the browser's speech synthesis. A new announcement
    * always cancels the previous one so overlapping casts never talk over each other.
    */
@@ -875,7 +905,7 @@ class SoundEngine {
       osc.type = "sine";
       osc.frequency.setValueAtTime(1400, now);
       osc.frequency.exponentialRampToValueAtTime(520, now + 0.26);
-    } else if (vfx === "METEOR" || vfx === "BLOOD_MOON") {
+    } else if (vfx === "METEOR" || vfx === "BLOOD_MOON" || vfx === "ECLIPSE") {
       osc.type = "sawtooth";
       osc.frequency.setValueAtTime(190, now);
       osc.frequency.exponentialRampToValueAtTime(55, now + 0.35);

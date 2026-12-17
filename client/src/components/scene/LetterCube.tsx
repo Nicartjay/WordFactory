@@ -1,10 +1,13 @@
 import { useFrame } from "@react-three/fiber";
 import { memo, useEffect, useMemo, useRef } from "react";
 import {
+  AdditiveBlending,
   Color,
   DoubleSide,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
+  Quaternion,
+  Vector3,
   type Group,
   type Mesh,
   type MeshBasicMaterial,
@@ -13,7 +16,13 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 import {
   FACTORY_DICE_5X5,
   VOWELS,
+  newPose,
+  planArrival,
+  planExit,
+  planFlight,
+  runPlan,
   type BoardTile,
+  type MotionPlan,
 } from "@wordfactory/shared";
 import {
   getDecoyFaceTexture,
@@ -26,6 +35,8 @@ import {
   getVolatileFaceTexture,
 } from "./cubeTextures";
 import { getEngraveBump, getGlazeGrain } from "./materialTextures";
+import { prefersReducedMotion } from "./cubeMotion";
+import { clearTrack, feelFront, getFront, publishTrack } from "./cubeTrack";
 import { soundEngine } from "../../audio/soundEngine";
 import {
   CUBE,
@@ -34,6 +45,7 @@ import {
   REST_Y,
   TONE_COLOR,
   cellCenter,
+  cellScale,
   damp,
   easeOutCubic,
   hash01,
@@ -70,6 +82,20 @@ const DISABLED_CRIMSON = new Color("#dc2626");
 const SEAL_VIOLET = new Color("#8b5cf6");
 const SEAL_TINT = new Color("#7c6aa6");
 const VOLATILE_EMBER = new Color("#f97316");
+const PHANTOM_GLOW = new Color("#8b6cf0");
+const PHANTOM_MIST = new Color("#c4b5fd");
+const ROLL_AXIS = new Vector3();
+const ROLL_Q = new Quaternion();
+const GLOW_COLORS = new Map<string, Color>();
+/** The flash colour of a spell's motion, parsed once. */
+function glowColorOf(css: string): Color {
+  let c = GLOW_COLORS.get(css);
+  if (!c) {
+    c = new Color(css);
+    GLOW_COLORS.set(css, c);
+  }
+  return c;
+}
 
 const SHARD_DIRS = Array.from({ length: SHARD_COUNT }, (_, i) => {
   const angle = (i / SHARD_COUNT) * Math.PI * 2 + 0.35;
@@ -132,8 +158,15 @@ interface LetterCubeProps {
   tile: BoardTile;
   /** Side length of the tray (5 for a classic board, 2 to 10 while a chaos relic has resized it). */
   size: number;
-  /** True when the cubes were just rebuilt for a new tray size: they fall in from the sky instead of popping in. */
-  entrance: boolean;
+  /**
+   * Set when the tray was just resized: the size it had before (0 for no resize) and the square this cube stood on
+   * in that tray (-1 for a cube that did not exist). Survivors slide to their square while they swell or shrink;
+   * new cubes come in over the rim from the nearest side and grow.
+   */
+  fromSize: number;
+  fromIndex: number;
+  /** A cube that no longer fits the resized tray: it bounces out over the rim and shrinks away. Not playable. */
+  leaving?: boolean;
   cubeFx: CubeFx;
   litIndex: number; // 0-based order in path or -1
   tone: PathTone;
@@ -149,7 +182,9 @@ interface LetterCubeProps {
 function LetterCubeImpl({
   tile,
   size,
-  entrance,
+  fromSize,
+  fromIndex,
+  leaving = false,
   cubeFx,
   litIndex,
   tone,
@@ -177,10 +212,16 @@ function LetterCubeImpl({
   const landRingMatRef = useRef<MeshBasicMaterial>(null);
   const sealGroupRef = useRef<Group>(null);
   const sealMatRef = useRef<MeshBasicMaterial>(null);
+  const phantomShellRef = useRef<Mesh>(null);
+  const phantomShellMatRef = useRef<MeshBasicMaterial>(null);
+  const phantomEchoRef = useRef<Mesh>(null);
+  const phantomEchoMatRef = useRef<MeshBasicMaterial>(null);
 
   const idx = tile.index;
   const isVowel = (VOWELS as readonly string[]).includes(tile.letter);
   const [bx, , bz] = cellCenter(idx, size);
+  /** Tray space is the cube layer's units times this: what the spell effects outside the cube layer use. */
+  const trayK = cellScale(size);
   const skyDropSeq = tile.skyDropSeq ?? 0;
 
   const liveStatus =
@@ -208,7 +249,7 @@ function LetterCubeImpl({
     shakeStart: -1,
     seenSeq: shuffleSeq,
     seenSkyDrop: skyDropSeq,
-    skyDropStart: entrance ? -2 : -1,
+    skyDropStart: -1,
     landPlayed: false,
     chub: 0,
     wasBlasted: blasted,
@@ -222,16 +263,78 @@ function LetterCubeImpl({
     sealStart: -1,
     lastGlitchBucket: -1,
     lastStaticBucket: -1,
+    // spell motion: the choreography of a spell (a flight, a belt ride, an entrance, an exit ...) and the phantom fade
+    seenFlight: tile.flightSeq ?? 0,
+    plan: null as MotionPlan | null,
+    planKind: "" as "" | "flight" | "arrival" | "exit",
+    planStart: -1,
+    planFresh: false,
+    motionLanded: false,
+    tracked: false,
+    /** The face this cube showed before an in-place change, kept on screen until the spell's animation swaps it. */
+    hold: null as { letter: string; special: BoardTile["special"] } | null,
+    shownLetter: tile.letter,
+    shownSpecial: tile.special,
+    phantom: 0,
+    pose: newPose(),
   });
+
+  // one-time set-up: a cube that mounts because the tray was resized (or because it is leaving) starts its motion at once
+  const motionInit = useRef(false);
+  if (!motionInit.current) {
+    motionInit.current = true;
+    if (!prefersReducedMotion()) {
+      const seq = tile.flightSeq ?? 0;
+      if (leaving) {
+        st.current.plan = planExit({ flavor: tile.flightOp, idx, size, seq });
+        st.current.planKind = "exit";
+        st.current.planStart = -2;
+      } else if (fromSize > 0) {
+        st.current.plan = planArrival({ flavor: tile.flightOp, idx, size, seq, fromSize, fromIndex });
+        st.current.planKind = "arrival";
+        st.current.planFresh = fromIndex < 0;
+        st.current.planStart = -2;
+      }
+    }
+  }
 
   if (st.current.seenSeq !== shuffleSeq) {
     st.current.seenSeq = shuffleSeq;
     st.current.shakeStart = -2;
   }
+  // a spell moved or changed this cube: it plays that spell's own choreography (a flight over the tray, a ride on a belt,
+  // an orbit, a hop on the spot ...). That replaces the in-place tumble and the sky drop for this cube.
+  const flightSeq = tile.flightSeq ?? 0;
+  let choreographed = false;
+  if (st.current.seenFlight !== flightSeq) {
+    st.current.seenFlight = flightSeq;
+    if (flightSeq > 0 && !prefersReducedMotion()) {
+      // a cube a board trick left where it was stands still, and one it moved flies: neither tumbles in place
+      st.current.shakeStart = -1;
+      const flavor = tile.flightOp ?? (tile.flightFrom !== undefined ? "SCRAMBLE" : undefined);
+      if (!leaving && flavor !== undefined) {
+        const plan = planFlight({ flavor, idx, from: tile.flightFrom ?? idx, size, seq: flightSeq, vowel: isVowel });
+        if (plan) {
+          st.current.plan = plan;
+          st.current.planKind = "flight";
+          st.current.planStart = -2;
+          st.current.motionLanded = false;
+          choreographed = true;
+          // a cube whose letter changes on the spot keeps showing its old face until the animation swaps it
+          const changed = st.current.shownLetter !== shownLetter || st.current.shownSpecial !== tile.special;
+          st.current.hold = plan.swapAt >= 0 && changed ? { letter: st.current.shownLetter, special: st.current.shownSpecial } : null;
+        }
+      }
+    }
+  }
+  st.current.shownLetter = shownLetter;
+  st.current.shownSpecial = tile.special;
   if (st.current.seenSkyDrop !== skyDropSeq) {
     st.current.seenSkyDrop = skyDropSeq;
-    st.current.skyDropStart = -2;
-    st.current.landPlayed = false;
+    if (!choreographed) {
+      st.current.skyDropStart = -2;
+      st.current.landPlayed = false;
+    }
   }
   if (!st.current.wasBlasted && blasted) {
     st.current.explodeStart = -2;
@@ -281,13 +384,31 @@ function LetterCubeImpl({
 
   // Ensure material map resets cleanly whenever status/letter changes
   useEffect(() => {
-    if (mat.current && !glitched && !jitter) {
+    if (mat.current && !glitched && !jitter && !st.current.hold) {
       mat.current.map = baseTex;
       mat.current.needsUpdate = true;
     }
   }, [baseTex, glitched, jitter]);
 
+  // Phantom Letters: the cube turns see-through and ghostly. Opacity is animated per frame in useFrame.
+  useEffect(() => {
+    const mats = [...sideMats, ...(mat.current ? [mat.current] : [])];
+    const set = (on: boolean) => {
+      for (const m of mats) {
+        m.opacity = 1;
+        if (m.transparent !== on) {
+          m.transparent = on;
+          m.needsUpdate = true;
+        }
+      }
+    };
+    set(decoy);
+    return () => set(false);
+  }, [decoy, sideMats]);
+
   const inkTex = useMemo(() => getInkTexture(), []);
+  // a cube that unmounts mid-motion must not leave its track behind
+  useEffect(() => () => clearTrack(idx), [idx]);
   const litColor = useMemo(() => TONE_COLOR[tone], [tone]);
 
   useFrame((state, dtRaw) => {
@@ -300,6 +421,7 @@ function LetterCubeImpl({
     if (s.shakeStart === -2) s.shakeStart = t + hash01(idx, 1) * 0.28;
     if (s.skyDropStart === -2) s.skyDropStart = t;
     if (s.explodeStart === -2) s.explodeStart = t;
+    if (s.planStart === -2) s.planStart = t + (s.plan?.delay ?? 0);
 
     // ── Local 3D cube shatter explosion burst ──
     if (explosionGroupRef.current) {
@@ -355,9 +477,9 @@ function LetterCubeImpl({
       }
     }
 
-    // Hide physical cube while socket is a blasted crater
-    g.visible = !blasted;
-    if (blasted) return;
+    // Hide physical cube while socket is a blasted crater, and once a leaving cube has bounced out of the tray
+    g.visible = !blasted && !(leaving && !s.plan);
+    if (blasted || !g.visible) return;
 
     // ── Multi-bounce full 3D cube tumble & continuous lid rattle ──
     let y = REST_Y;
@@ -437,6 +559,105 @@ function LetterCubeImpl({
       }
     } else if (landRingRef.current) {
       landRingRef.current.visible = false;
+    }
+
+    // ── Spell choreography: a flight, a belt ride, an orbit, an entrance, an exit or a hop on the spot, whatever the
+    //    spell is named for. Before its turn (the stagger) the cube waits on the square it came from, so the old tray is
+    //    seen exactly as it was. ──
+    const pose = s.pose;
+    let moving = false;
+    let landedNow = false;
+    let glow = 0;
+    if (s.plan && s.planStart !== -1) {
+      runPlan(s.plan, t - s.planStart, pose);
+      if (pose.done) {
+        const exited = s.planKind === "exit";
+        s.plan = null;
+        s.planStart = -1;
+        s.planKind = "";
+        if (s.hold) {
+          s.hold = null;
+          if (mat.current) {
+            mat.current.map = baseTex;
+            mat.current.needsUpdate = true;
+          }
+        }
+        if (exited) {
+          g.visible = false;
+          return;
+        }
+      } else if (pose.hidden) {
+        g.visible = false;
+        return;
+      } else {
+        moving = true;
+        if (s.hold && mat.current) {
+          if (pose.swapped) {
+            s.hold = null;
+            mat.current.map = baseTex;
+            mat.current.needsUpdate = true;
+          } else {
+            const heldTex = getFaceTexture(s.hold.letter, s.hold.special);
+            if (mat.current.map !== heldTex) {
+              mat.current.map = heldTex;
+              mat.current.needsUpdate = true;
+            }
+          }
+        }
+        if (pose.touchdown && !s.motionLanded) {
+          s.motionLanded = true;
+          landedNow = true;
+          const sounds = s.planKind !== "arrival" || s.planFresh;
+          if (sounds && (size <= 5 || idx % Math.ceil((size * size) / 12) === 0)) soundEngine.playCubeLand();
+        }
+      }
+    }
+    if (moving) {
+      y += pose.y;
+      ox += pose.ox;
+      oz += pose.oz;
+      rx += pose.rx;
+      ry += pose.ry;
+      rz += pose.rz;
+      sx *= pose.sx;
+      sy *= pose.sy;
+      sz *= pose.sz;
+      glow = pose.glow;
+    }
+
+    // ── Phantom Letters: the cube floats a hand above the tray, drifts in a slow ring, sways and fades in and out ──
+    s.phantom = damp(s.phantom, decoy ? 1 : 0, decoy ? 3 : 6, dt);
+    const ph = s.phantom;
+    if (ph > 0.002) {
+      const calm = prefersReducedMotion() ? 0 : 1;
+      y += ph * (0.16 + Math.sin(t * 1.6 + idx * 1.3) * 0.08 * calm);
+      ox += ph * Math.sin(t * 0.85 + idx * 2.3) * 0.075 * calm;
+      oz += ph * Math.cos(t * 0.72 + idx * 1.7) * 0.075 * calm;
+      ry += ph * Math.sin(t * 0.7 + idx) * 0.3 * calm;
+      rz += ph * Math.sin(t * 1.1 + idx * 1.9) * 0.07 * calm;
+      rx += ph * Math.cos(t * 0.9 + idx * 0.8) * 0.06 * calm;
+      // now and then it phases almost out of sight, then comes back
+      const cycle = (t * 0.42 + idx * 0.37) % 1;
+      const phaseOut = cycle > 0.8 ? Math.sin(((cycle - 0.8) / 0.2) * Math.PI) : 0;
+      const opacity = 0.78 + Math.sin(t * 2.3 + idx * 1.7) * 0.1 - phaseOut * 0.5;
+      const mix = 1 - ph * (1 - opacity);
+      if (mat.current) mat.current.opacity = mix;
+      for (const sm of sideMats) sm.opacity = mix;
+      if (phantomShellRef.current && phantomShellMatRef.current) {
+        phantomShellRef.current.visible = true;
+        phantomShellRef.current.scale.setScalar(1 + Math.sin(t * 2.1 + idx) * 0.035 + phaseOut * 0.08);
+        phantomShellMatRef.current.opacity = ph * (0.13 + Math.sin(t * 3 + idx * 2) * 0.05 + phaseOut * 0.1);
+      }
+      if (phantomEchoRef.current && phantomEchoMatRef.current) {
+        // a pale afterimage that trails a little behind the cube and drifts the other way
+        phantomEchoRef.current.visible = true;
+        phantomEchoRef.current.position.set(Math.sin(t * 1.3 + idx) * 0.12, 0.1 + Math.sin(t * 1.9 + idx * 2) * 0.07, Math.cos(t * 1.1 + idx * 1.4) * 0.12);
+        phantomEchoRef.current.rotation.y = Math.sin(t * 0.8 + idx) * 0.4;
+        phantomEchoMatRef.current.opacity = ph * (0.15 + phaseOut * 0.25);
+      }
+    } else {
+      if (phantomShellRef.current) phantomShellRef.current.visible = false;
+      if (phantomEchoRef.current) phantomEchoRef.current.visible = false;
     }
 
     if (rattling) {
@@ -607,8 +828,41 @@ function LetterCubeImpl({
       rz += Math.cos(t * 5.9 + idx * 1.1) * 0.07;
     }
 
+    // ── A big spell effect passing over the tray (a breath of fire, a shock ring, a whirlpool) reaches the cube it
+    //    touches: it hops, leans away from the force and flashes the effect's colour ──
+    let frontGlow = 0;
+    if (!leaving && !blasted) {
+      const nowMs = Date.now();
+      const push = feelFront((bx + ox) * trayK, (bz + oz) * trayK, nowMs);
+      if (push.k > 0.015) {
+        const j = 0.6 + hash01(idx, 33) * 0.8;
+        y += push.k * 0.36 * j;
+        ox += push.px * push.k * 0.16;
+        oz += push.pz * push.k * 0.16;
+        rz -= push.px * push.k * 0.45 * j;
+        rx += push.pz * push.k * 0.45 * j;
+        frontGlow = push.k;
+      }
+      // a cube that is moving in a spell's choreography tells the effects where it is, so they can follow it
+      if (moving) {
+        publishTrack(idx, (bx + ox) * trayK, (y + s.pop) * trayK, (bz + oz) * trayK, glow, s.plan?.glowColor ?? "#ffffff", CUBE * trayK, nowMs, dt, landedNow);
+        s.tracked = true;
+      } else if (s.tracked) {
+        clearTrack(idx);
+        s.tracked = false;
+      }
+    }
+
     g.position.set(bx + ox, y + s.pop, bz + oz);
     g.rotation.set(rx, ry, rz);
+    if (moving && pose.roll !== 0) {
+      // a roll about a horizontal axis (a cube rolling along its path, a barrel roll): applied on top of the euler turns
+      ROLL_AXIS.set(pose.rax, 0, pose.raz);
+      if (ROLL_AXIS.lengthSq() > 1e-8) {
+        ROLL_Q.setFromAxisAngle(ROLL_AXIS.normalize(), pose.roll);
+        g.quaternion.premultiply(ROLL_Q);
+      }
+    }
     g.scale.set(s.scale * sx, s.scale * sy, s.scale * sz);
 
     if (pickRef.current) {
@@ -641,8 +895,8 @@ function LetterCubeImpl({
         m.emissiveIntensity = 0.3 + Math.max(0, Math.sin(t * 31 + idx * 2.1)) * 0.22;
       } else if (decoy) {
         m.color.copy(WHITE);
-        m.emissive.set("#7c3aed");
-        m.emissiveIntensity = 0.16 + Math.sin(t * 2.6 + idx) * 0.07;
+        m.emissive.copy(PHANTOM_GLOW);
+        m.emissiveIntensity = 0.3 + Math.sin(t * 2.6 + idx) * 0.1;
       } else if (volatile) {
         m.color.copy(WHITE);
         m.emissive.copy(VOLATILE_EMBER);
@@ -681,6 +935,18 @@ function LetterCubeImpl({
         m.emissiveIntensity = 0.34 + Math.sin(t * 8 + idx) * 0.1;
       }
 
+      // a spell's motion flashes the cube in its own colour while it moves
+      if (glow > 0.02 && s.plan && !disabled) {
+        m.emissive.lerp(glowColorOf(s.plan.glowColor), Math.min(1, glow * 1.5));
+        m.emissiveIntensity = Math.max(m.emissiveIntensity, glow * 0.85);
+      }
+
+      // the colour of the big effect that is passing over this cube
+      if (frontGlow > 0.02 && !disabled) {
+        m.emissive.lerp(glowColorOf(getFront().color), Math.min(1, frontGlow * 1.3));
+        m.emissiveIntensity = Math.max(m.emissiveIntensity, frontGlow * 0.9);
+      }
+
       // a warded cube is also dulled, as if a violet glaze had settled over the ceramic
       if (s.seal > 0.01 && !disabled && s.lit < 0) m.color.lerp(SEAL_TINT, s.seal * 0.55);
       const sideIntensity = m.emissiveIntensity * 0.78;
@@ -704,7 +970,7 @@ function LetterCubeImpl({
     <>
       <group ref={group} position={[bx, REST_Y, bz]}>
         {/* Authentic 6-sided RoundedBoxGeometry: carved letters on ALL 6 faces */}
-        <mesh geometry={boxGeo} castShadow receiveShadow raycast={() => null}>
+        <mesh geometry={boxGeo} castShadow={!decoy} receiveShadow raycast={() => null}>
           {SIDE_FACE_INDICES.map((faceIndex, i) => (
             <primitive
               key={faceIndex}
@@ -725,6 +991,35 @@ function LetterCubeImpl({
             envMapIntensity={1.05}
           />
         </mesh>
+
+        {/* Phantom Letters: a violet mist shell and a pale afterimage that float around the cube */}
+        {decoy && (
+          <>
+            <mesh ref={phantomShellRef} geometry={shellGeo} visible={false} raycast={() => null}>
+              <meshBasicMaterial
+                ref={phantomShellMatRef}
+                color={PHANTOM_MIST}
+                transparent
+                opacity={0}
+                blending={AdditiveBlending}
+                depthWrite={false}
+                toneMapped={false}
+              />
+            </mesh>
+            <mesh ref={phantomEchoRef} geometry={boxGeo} visible={false} raycast={() => null}>
+              <meshBasicMaterial
+                ref={phantomEchoMatRef}
+                map={baseTex}
+                color={PHANTOM_MIST}
+                transparent
+                opacity={0}
+                blending={AdditiveBlending}
+                depthWrite={false}
+                toneMapped={false}
+              />
+            </mesh>
+          </>
+        )}
 
         {/* Disabled glowing crimson X-seal barrier across sunken cube */}
         {disabled && (
@@ -917,6 +1212,7 @@ function LetterCubeImpl({
       </mesh>
 
       {/* Flat invisible pick plane so diagonal swipes never snag neighboring cube sides */}
+      {!leaving && (
       <mesh
         ref={pickRef}
         position={[bx, REST_Y + CUBE_HALF + 0.02, bz]}
@@ -938,6 +1234,7 @@ function LetterCubeImpl({
           colorWrite={false}
         />
       </mesh>
+      )}
     </>
   );
 }

@@ -7,8 +7,8 @@ import { CARD_CATALOG } from "../shared/dist/index.js";
 
 /**
  * Generates game audio with the Gemini API:
- *   - AOE card announcer voice clips (#081-#100)   -> client/public/audio/aoe/{id}.mp3
- *   - Looping arcane tabletop BGM (Lyria 4)        -> client/public/audio/bgm.mp3
+ *   - AOE card announcer voice clips (#081-#200, newest Gemini TTS) -> client/public/audio/aoe/{id}.mp3
+ *   - Looping BGM (Lyria 4): bgm.mp3 fallback, bgm-room.mp3 (room lobby), bgm-game.mp3 (in match)
  *   - (opt-in) short SFX via Lyria 4                -> client/public/audio/sfx/{name}.mp3
  *
  * Usage:
@@ -41,10 +41,12 @@ const ONLY = opt("only", "all");
 const WITH_SFX = flag("sfx");
 const VOICE = opt("voice", "Fenrir");
 
+// Newest Gemini TTS first; the older ones are only tried if a newer model is refused or missing.
 const TTS_MODELS = [
-  "gemini-2.5-flash-preview-tts",
+  "gemini-3.8-flash-tts",
+  "gemini-3.8-flash-lite-tts",
   "gemini-3.1-flash-tts-preview",
-  "gemini-2.5-pro-preview-tts",
+  "gemini-2.5-flash-preview-tts",
 ];
 // All music is made with Lyria 4 (the older Lyria 3 / 3.5 models are no longer used).
 const MUSIC_MODELS = ["lyria-4"];
@@ -94,7 +96,13 @@ async function postJson(url, body, attempts = 6) {
     if (res.status === 404 || res.status === 400) throw new Error(lastErr);
     let wait = Math.min(60_000, 4000 * 2 ** i);
     const retry = text.match(/"retryDelay":\s*"(\d+(?:\.\d+)?)s"/);
-    if (retry) wait = Math.ceil(Number(retry[1]) * 1000) + 500;
+    if (retry) {
+      const secs = Number(retry[1]);
+      // A wait of minutes is a rate limit; a wait of hours is a spent daily quota. Do not sleep through it:
+      // fail now so the caller can move to the next model.
+      if (secs > 300) throw new Error(`HTTP ${res.status}: daily quota used up, retry in ${(secs / 3600).toFixed(1)}h`);
+      wait = Math.ceil(secs * 1000) + 500;
+    }
     console.log(`   ${res.status} - retrying in ${Math.round(wait / 1000)}s (${i + 1}/${attempts})`);
     await sleep(wait);
   }
@@ -180,8 +188,12 @@ function already(outBase) {
 // ---------------------------------------------------------------- AOE voices
 // Gemini TTS speaks EVERYTHING after the colon, so only the card name may follow it.
 // Never add labels such as "Card name:" or long instructions to the spoken text.
-const buildVoicePrompt = (name) =>
-  `Say in a deep, booming, theatrical arena-announcer voice, slow and ominous: ${name}!`;
+// The 3.8 TTS models read a style instruction aloud (a 9 s clip instead of 2 s), so they get the bare name and the
+// deep Fenrir voice does the work. The older 2.5 / 3.1 models follow the style line and do not speak it.
+const buildVoicePrompt = (name, model) =>
+  /^gemini-3\.8/.test(model)
+    ? `${name}!`
+    : `Say in a deep, booming, theatrical arena-announcer voice, slow and ominous: ${name}!`;
 
 const MAX_CLIP_SECONDS = 4.5;
 const TRANSCRIBE_MODEL = "gemini-3.5-flash";
@@ -277,7 +289,7 @@ async function generateAoeVoices() {
       const model = TTS_MODELS[modelIdx];
       try {
         const json = await postJson(`${API}/models/${model}:generateContent`, {
-          contents: [{ parts: [{ text: buildVoicePrompt(card.name) }] }],
+          contents: [{ parts: [{ text: buildVoicePrompt(card.name, model) }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } },
@@ -288,13 +300,11 @@ async function generateAoeVoices() {
         const rate = Number(audio.mime.match(/rate=(\d+)/)?.[1] ?? 24000);
         const wavPath = path.join(tmpDir, `${card.id}.wav`);
         fs.writeFileSync(wavPath, /wav/.test(audio.mime) ? audio.data : pcmToWav(audio.data, rate));
-        const out = finalizeAudio(wavPath, base, { trimSilence: true });
-        try {
-          await verifyClip(out, card.name);
-        } catch (verr) {
-          fs.rmSync(out, { force: true });
-          throw verr;
-        }
+        const scratch = path.join(tmpDir, `final-${card.id}`);
+        const made = finalizeAudio(wavPath, scratch, { trimSilence: true });
+        await verifyClip(made, card.name); // a rejected take throws here and the existing clip is left alone
+        const out = `${base}${path.extname(made)}`;
+        fs.copyFileSync(made, out);
         const secs = clipSeconds(out);
         console.log(
           `  #${card.id} ${card.name} -> ${path.relative(ROOT_DIR, out)} (${model}${secs ? `, ${secs.toFixed(1)}s` : ""}, verified)`
@@ -348,22 +358,51 @@ async function generateMusic(prompt, outBase, opts = {}) {
   return false;
 }
 
-async function generateBgm() {
-  console.log("\nBGM (Lyria 4)");
-  const base = path.join(AUDIO_DIR, "bgm");
-  fs.mkdirSync(AUDIO_DIR, { recursive: true });
-  if (already(base)) {
-    console.log("  bgm exists, skipping (use --force to regenerate)");
-    return true;
-  }
-  return generateMusic(
-    "A warm, relaxed, non-fatiguing instrumental loop for a cozy fantasy tabletop word game. " +
+// Three loops: the original all-round track (kept as the client's fallback), the waiting-room track played in a
+// room lobby, and the in-game track played from the countdown to the final bell.
+const BGM_TRACKS = {
+  bgm: {
+    label: "all-round fallback",
+    prompt:
+      "A warm, relaxed, non-fatiguing instrumental loop for a cozy fantasy tabletop word game. " +
       "Soft marimba and harp arpeggios, gentle wooden percussion, a warm low string pad, light celesta sparkles. " +
       "Steady medium-slow tempo around 90 BPM, major-key with a touch of mystery, no vocals, no sudden loud hits, " +
       "consistent volume so it can loop seamlessly in the background for several minutes.",
-    base,
-    { loopFade: true }
-  );
+  },
+  "bgm-room": {
+    label: "room lobby",
+    prompt:
+      "A calm, inviting instrumental loop for the waiting room of a cozy fantasy tabletop word game, friends " +
+      "gathering around a candlelit wooden table before a duel. Soft fingerpicked harp, music-box celesta, warm " +
+      "felt piano and a gentle low string pad, with a light shaker for a slow pulse. Relaxed tempo around 72 BPM, " +
+      "major key with a touch of wonder and anticipation. No vocals, no drum hits, no sudden loud sounds, a quiet " +
+      "even volume that can loop seamlessly in the background for several minutes.",
+  },
+  "bgm-game": {
+    label: "in-game",
+    prompt:
+      "A focused, playful, slightly tense instrumental loop for a fast timed word duel with spells. Plucked " +
+      "pizzicato strings, marimba and harp ostinato, soft wooden percussion and a brushed snare driving a steady " +
+      "pulse, a warm round bass, and small brass swells every few bars. Driving tempo around 116 BPM, minor key " +
+      "with a heroic lift, a sense of racing the clock. No vocals, no sudden loud hits, a consistent volume that " +
+      "stays out of the way of the game sounds and loops seamlessly for several minutes.",
+  },
+};
+
+async function generateBgm() {
+  console.log("\nBGM (Lyria 4)");
+  fs.mkdirSync(AUDIO_DIR, { recursive: true });
+  let ok = true;
+  for (const [name, spec] of Object.entries(BGM_TRACKS)) {
+    const base = path.join(AUDIO_DIR, name);
+    if (already(base)) {
+      console.log(`  ${name} (${spec.label}) exists, skipping (use --force to regenerate)`);
+      continue;
+    }
+    console.log(`  ${name} (${spec.label})`);
+    ok = (await generateMusic(spec.prompt, base, { loopFade: true })) && ok;
+  }
+  return ok;
 }
 
 // trim = seconds kept after leading silence is stripped

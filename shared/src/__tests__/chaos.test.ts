@@ -11,8 +11,10 @@ import {
   minVowelsFor,
   repeatText,
   resizeBoard,
+  resizeSources,
   restoreRewrittenLetters,
   rewriteLetters,
+  scrambleBoardTiles,
   solveBoardWords,
   validateExplicitPath,
   VOWELS,
@@ -314,6 +316,95 @@ describe("the chaos relics (#101 - #200)", () => {
       expect(card.name.length).toBeLessThanOrEqual(22);
       expect(card.shortTag.length).toBeLessThanOrEqual(10);
       expect(card.description.length).toBeLessThanOrEqual(150);
+    }
+  });
+});
+
+describe("cube flights", () => {
+  it.each(ALL_OPS.filter((op) => op !== "SPECIAL_SHUFFLE" && op !== "LETTERS_ONLY" && op !== "SWAP_PAIRS"))(
+    "%s says where each cube flew from, and the cube there is the one that arrived",
+    (op) => {
+      const before = labelled(5);
+      const after = applyBoardOp(before, op, createSeededRng(9), { count: 4 });
+      const seq = after[0].flightSeq;
+      expect(seq).toBeGreaterThan(0);
+      for (const tile of after) {
+        expect(tile.flightSeq).toBe(seq);
+        expect(tile.flightFrom).toBeDefined();
+        // the cube that stood on `flightFrom` is the one now sitting here
+        expect(before[tile.flightFrom as number].letter).toBe(tile.letter);
+      }
+    }
+  );
+
+  it("a second trick gets a bigger flight number than the first", () => {
+    const first = applyBoardOp(labelled(5), "MIRROR_LR", createSeededRng(1));
+    const second = applyBoardOp(first, "MIRROR_LR", createSeededRng(1));
+    expect(second[0].flightSeq).toBeGreaterThan(first[0].flightSeq as number);
+  });
+
+  it("Diagonal Flip sends the cube at row 0, column 3 to row 3, column 0", () => {
+    const before = labelled(5);
+    const after = applyBoardOp(before, "TRANSPOSE", createSeededRng(1));
+    expect(after[3 * 5 + 0].flightFrom).toBe(0 * 5 + 3);
+    expect(after[0 * 5 + 3].flightFrom).toBe(3 * 5 + 0);
+    // the diagonal stays where it is
+    expect(after[2 * 5 + 2].flightFrom).toBe(2 * 5 + 2);
+  });
+
+  it("Swap Pairs flies only the cubes it swapped", () => {
+    const before = labelled(5);
+    const after = applyBoardOp(before, "SWAP_PAIRS", createSeededRng(4), { count: 3 });
+    const flown = after.filter((t) => t.flightFrom !== undefined);
+    expect(flown).toHaveLength(6);
+    expect(after.filter((t) => t.flightFrom === undefined)).toHaveLength(19);
+  });
+
+  it("a scramble flies every cube from where it was", () => {
+    const before = labelled(5);
+    const after = scrambleBoardTiles(before, createSeededRng(6));
+    for (const t of after) expect(before[t.flightFrom as number].letter).toBe(t.letter);
+  });
+
+  it("a cube that did not move in a later trick forgets an older flight", () => {
+    const first = applyBoardOp(labelled(5), "SWAP_PAIRS", createSeededRng(4), { count: 3 });
+    const second = applyBoardOp(first, "SWAP_PAIRS", createSeededRng(8), { count: 1 });
+    const still = second.filter((t) => t.flightFrom === undefined);
+    expect(still.length).toBeGreaterThan(0);
+  });
+});
+
+describe("resize sources", () => {
+  it("growing 5 to 10 keeps the old tray in the middle and marks the rest as new", () => {
+    const sources = resizeSources(5, 10);
+    expect(sources).toHaveLength(100);
+    expect(sources.filter((s) => s >= 0)).toHaveLength(25);
+    expect(sources.filter((s) => s < 0)).toHaveLength(75);
+    // the old top-left cube lands 3 rows and 3 columns in (the extra row goes on the far side)
+    expect(sources[3 * 10 + 3]).toBe(0);
+  });
+
+  it("shrinking 5 to 2 keeps the four middle cubes", () => {
+    const sources = resizeSources(5, 2);
+    expect(sources).toHaveLength(4);
+    expect(sources.every((s) => s >= 0)).toBe(true);
+    expect(new Set(sources).size).toBe(4);
+  });
+
+  it("agrees with resizeBoard about which cube survived", () => {
+    // every cube carries its own rune, so a survivor can be told apart from a brand-new cube
+    const runes = ["2L", "3L", "2W", "3W", "WILD"] as const;
+    const before = labelled(5).map((t, i) => ({ ...t, special: runes[i % runes.length] }));
+    for (const size of [2, 3, 4, 7, 10]) {
+      const after = resizeBoard(before, size, createSeededRng(2));
+      const sources = resizeSources(5, size);
+      after.forEach((tile, i) => {
+        // a survivor keeps its rune; a brand-new cube has none
+        expect(tile.special).toBe(sources[i] >= 0 ? before[sources[i]].special : "none");
+      });
+      const kept = sources.filter((src) => src >= 0);
+      expect(kept).toHaveLength(Math.min(25, size * size));
+      expect(new Set(kept).size).toBe(kept.length);
     }
   });
 });

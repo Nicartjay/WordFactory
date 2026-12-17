@@ -193,14 +193,24 @@ export function cloneBoard(board: BoardTile[]): BoardTile[] {
 
 export function scrambleBoardTiles(
   board: BoardTile[],
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  flavor = "SCRAMBLE"
 ): BoardTile[] {
   const size = boardSize(board);
-  const shuffled = shuffleArray(cloneBoard(board), rng);
-  return shuffled.map((tile, index) => ({
-    ...tile,
+  // order[i] is the square the cube now at i came from; the same shuffle the cubes themselves would get
+  const order = shuffleArray(
+    board.map((_, i) => i),
+    rng
+  );
+  const seq = board.reduce((top, t) => Math.max(top, t.flightSeq ?? 0), 0) + 1;
+  return order.map((from, index) => ({
+    ...board[from],
+    status: board[from].status ? { ...board[from].status } : null,
     index,
     row: Math.floor(index / size),
     col: index % size,
+    flightFrom: from,
+    flightSeq: seq,
+    flightOp: flavor,
   }));
 }

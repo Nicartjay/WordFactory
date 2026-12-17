@@ -4,6 +4,9 @@ import { useFrame } from "@react-three/fiber";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { VfxBurst } from "../../store/gameStore";
 import { REST_Y, TOP_Y, easeOutCubic, getActiveTraySize, hash01, tilePos } from "./constants";
+import { SHEET_LOOK, SHEET_REACH, burstArtFor, type BurstSheetName, type CardBurstArt, type SheetReach } from "@wordfactory/shared";
+import { clearFront, getFront, liveTracks, type FrontKind } from "./cubeTrack";
+import { prefersReducedMotion } from "./cubeMotion";
 import { Flipbook, preloadSheets, type SheetName } from "./Flipbook";
 import { HARSH_VFX, burstTone } from "./vfxHostility";
 
@@ -2180,16 +2183,366 @@ function PaintedLayers({ burst, power }: { burst: VfxBurst; power: number }) {
   );
 }
 
-function BurstEffect({ burst }: { burst: VfxBurst }) {
-  const power = burst.isOutgoing ? 0.6 : 1;
-  // An attack spell cast only on its own caster is a buff: show a gentle charge-up, never bolts or blasts
-  if (HARSH_VFX.has(burst.vfxType) && burstTone(burst) === "selfcast") {
-    return <ChargeEffect burst={burst} power={1} />;
+/** Sheets that read as an attack: when a spell with one of them is cast only on its own caster, the gentle charge-up plays instead. */
+const HARSH_SHEETS = new Set<BurstSheetName>(["dragonfire", "cracks", "emp", "static", "slash", "shockwave"]);
+/** Bright, glowing sheets are added to the light under them; the rest are painted over it. */
+const GLOW_SHEETS = new Set<BurstSheetName>(["stardust", "starburst", "marquee", "disco", "static", "emp", "speed", "shockwave", "slash", "heartbeat"]);
+
+/** The painted art a burst plays, or undefined when it keeps the plain burst of its family (or must stay gentle). */
+function artFor(burst: VfxBurst): CardBurstArt | undefined {
+  const art = burstArtFor(burst.cardId);
+  if (!art) return undefined;
+  if (burstTone(burst) === "selfcast" && HARSH_SHEETS.has(art.main)) return undefined;
+  return art;
+}
+
+// =====================================================================================
+// Board-wide reach: the big sheets cover the whole tray, and the cubes feel them
+// =====================================================================================
+/** How far across the tray a sweep travels, in tray units (the frame is about 5.5 across). */
+const SWEEP_LENGTH = 7.0;
+
+interface ReachPlan {
+  reach: SheetReach;
+  /** The struck cube (or a seeded spot): where a ring bursts from and a sweep leaves from. */
+  ox: number;
+  oz: number;
+  /** Unit heading of a sweep, from the struck cube across the board. */
+  hx: number;
+  hz: number;
+  /** Where a sweep starts (the struck cube on an edge, else the edge behind the heading). */
+  sx: number;
+  sz: number;
+  /** Screen roll of a billboard that should point the way it travels. */
+  roll: number;
+  jitter: { size: number; spin: number };
+}
+
+function planReach(burst: VfxBurst, reach: SheetReach): ReachPlan {
+  const r = seeded(burst.id, 21);
+  const tile = pickTiles(burst, 1, 1)[0] ?? 12;
+  const o = tileXZ(tile);
+  const away = Math.hypot(o.x, o.z);
+  let ang: number;
+  if (away > 1.2) {
+    // from the struck cube across the middle, a little off true so two casts never run the same line
+    ang = Math.atan2(-o.z, -o.x) + (r() - 0.5) * 0.7;
+  } else {
+    ang = r() * Math.PI * 2;
   }
+  const hx = Math.cos(ang);
+  const hz = Math.sin(ang);
+  // an edge cube breathes from where it stands; a middle cube makes the effect sweep in from the edge behind it
+  const sx = away > 1.2 ? o.x : -hx * 3.3 + (r() - 0.5) * 0.8;
+  const sz = away > 1.2 ? o.z : -hz * 3.3 + (r() - 0.5) * 0.8;
+  return {
+    reach,
+    ox: o.x,
+    oz: o.z,
+    hx,
+    hz,
+    sx,
+    sz,
+    roll: Math.atan2(-hz, hx),
+    jitter: { size: 0.94 + r() * 0.12, spin: (r() - 0.5) * Math.PI },
+  };
+}
+
+/** Drives the shared "front" the cubes react to (hop, lean, flash) for as long as the effect crosses the tray. */
+function FrontDriver({
+  burst,
+  plan,
+  color,
+  seconds,
+  power,
+}: {
+  burst: VfxBurst;
+  plan: ReachPlan;
+  color: string;
+  seconds: number;
+  power: number;
+}) {
+  const kind: FrontKind = plan.reach === "sweep" ? "sweep" : plan.reach === "pull" ? "pull" : "ring";
+  useEffect(() => () => clearFront(burst.id), [burst.id]);
+  useFrame(() => {
+    if (prefersReducedMotion()) return;
+    const now = Date.now();
+    const age = (now - burst.createdAt) / 1000;
+    if (age < 0 || age > seconds) {
+      clearFront(burst.id);
+      return;
+    }
+    const f = getFront();
+    const env = Math.min(1, age / 0.1) * (1 - clamp01((age - (seconds - 0.45)) / 0.45));
+    f.owner = burst.id;
+    f.kind = kind;
+    f.color = color;
+    f.until = now + 120;
+    f.power = env * power * (plan.reach === "fill" ? 0.5 : 1);
+    if (kind === "sweep") {
+      const travel = seconds * 0.55;
+      const d = SWEEP_LENGTH * easeOutCubic(clamp01(age / travel));
+      f.x = plan.sx + plan.hx * d;
+      f.z = plan.sz + plan.hz * d;
+      f.dx = plan.hx;
+      f.dz = plan.hz;
+      f.radius = 2.5;
+    } else if (kind === "pull") {
+      f.x = 0;
+      f.z = 0;
+      f.radius = 4.6 * (1 - clamp01(age / (seconds * 0.7))) + 0.2;
+      f.band = 1.15;
+    } else {
+      f.x = plan.ox;
+      f.z = plan.oz;
+      f.radius = 7.6 * easeOutCubic(clamp01(age / (seconds * (plan.reach === "fill" ? 0.9 : 0.6))));
+      f.band = plan.reach === "fill" ? 1.7 : 0.95;
+    }
+  });
+  return null;
+}
+
+/** Sparks that leave every cube a spell is moving, and a puff where each one lands: the effect follows the cubes. */
+function CubeTrails({ burst, light }: { burst: VfxBurst; light: string }) {
+  const MAX = 260;
+  const pool = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(MAX * 3);
+    const col = new Float32Array(MAX * 3);
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.PointsMaterial({
+      size: 0.42,
+      map: softTexture(),
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    return {
+      geo,
+      mat,
+      pos,
+      col,
+      base: new Float32Array(MAX * 3),
+      vel: new Float32Array(MAX * 3),
+      life: new Float32Array(MAX),
+      next: 0,
+      landed: new Map<number, number>(),
+      a: new THREE.Color(),
+      b: new THREE.Color(light),
+    };
+  }, [light]);
+  useEffect(
+    () => () => {
+      pool.geo.dispose();
+      pool.mat.dispose();
+    },
+    [pool]
+  );
+  const rand = useMemo(() => seeded(burst.id, 31), [burst.id]);
+
+  useFrame((_, dtRaw) => {
+    if (prefersReducedMotion()) return;
+    const dt = Math.min(dtRaw, 0.05);
+    const now = Date.now();
+    const age = (now - burst.createdAt) / 1000;
+    const { pos, col, base, vel, life, a, b } = pool;
+    const spawn = (x: number, y: number, z: number, vx: number, vy: number, vz: number, c: THREE.Color, mix: number) => {
+      const i = pool.next;
+      pool.next = (i + 1) % MAX;
+      pos[i * 3] = x;
+      pos[i * 3 + 1] = y;
+      pos[i * 3 + 2] = z;
+      vel[i * 3] = vx;
+      vel[i * 3 + 1] = vy;
+      vel[i * 3 + 2] = vz;
+      a.copy(c).lerp(b, mix);
+      base[i * 3] = a.r;
+      base[i * 3 + 1] = a.g;
+      base[i * 3 + 2] = a.b;
+      life[i] = 1;
+    };
+    if (age > -0.4 && age < 4.8) {
+      let budget = 10;
+      for (const [idx, tr] of liveTracks()) {
+        if (now - tr.stamp > 160) continue;
+        if (budget > 0 && tr.speed > 0.9 && rand() < Math.min(1, 0.35 + tr.speed * 0.05)) {
+          const w = tr.size * 0.32;
+          a.set(tr.color);
+          spawn(
+            tr.x + (rand() - 0.5) * w,
+            tr.y + (rand() - 0.5) * w,
+            tr.z + (rand() - 0.5) * w,
+            (rand() - 0.5) * 0.5,
+            0.25 + rand() * 0.5,
+            (rand() - 0.5) * 0.5,
+            a,
+            0.35
+          );
+          budget -= 1;
+        }
+        const seen = pool.landed.get(idx) ?? 0;
+        if (tr.landedAt > seen) {
+          pool.landed.set(idx, tr.landedAt);
+          if (now - tr.landedAt < 300) {
+            a.set(tr.color);
+            const base0 = new THREE.Color().copy(a);
+            for (let k = 0; k < 6; k++) {
+              const t = (k / 6) * Math.PI * 2 + rand();
+              spawn(tr.x, 0.18, tr.z, Math.cos(t) * 1.3, 0.35 + rand() * 0.4, Math.sin(t) * 1.3, base0, 0.5);
+            }
+          }
+        }
+      }
+    }
+    let alive = false;
+    for (let i = 0; i < MAX; i++) {
+      if (life[i] <= 0) {
+        col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = 0;
+        continue;
+      }
+      alive = true;
+      life[i] -= dt / 0.62;
+      vel[i * 3 + 1] -= 1.1 * dt;
+      pos[i * 3] += vel[i * 3] * dt;
+      pos[i * 3 + 1] += vel[i * 3 + 1] * dt;
+      pos[i * 3 + 2] += vel[i * 3 + 2] * dt;
+      const f = Math.max(0, life[i]);
+      const k = f * f;
+      col[i * 3] = base[i * 3] * k;
+      col[i * 3 + 1] = base[i * 3 + 1] * k;
+      col[i * 3 + 2] = base[i * 3 + 2] * k;
+    }
+    pool.geo.attributes.position.needsUpdate = alive;
+    pool.geo.attributes.color.needsUpdate = alive;
+  });
+
+  return <points geometry={pool.geo} material={pool.mat} frustumCulled={false} raycast={() => null} renderOrder={4} />;
+}
+
+/** A spell's own painted art, as big as the spell: it crosses, fills, rings or gathers the whole tray and reaches the cubes. */
+function ArtLayers({ burst, art, power }: { burst: VfxBurst; art: CardBurstArt; power: number }) {
+  const tiles = useMemo(() => pickTiles(burst, 4, 2), [burst]);
+  const main = SHEET_LOOK[art.main];
+  const accent = SHEET_LOOK[art.accent];
+  const reach = SHEET_REACH[art.main];
+  const plan = useMemo(() => planReach(burst, reach), [burst, reach]);
+  const sizeScale = 0.85 + 0.15 * power;
+  const mainAdd = GLOW_SHEETS.has(art.main);
+  const flat = main.mode === "flat";
+  const y = flat ? FLAT_Y : main.y;
+  const common = { mode: main.mode, additive: mainAdd } as const;
+
+  let centrepiece: React.ReactNode;
+  if (reach === "sweep") {
+    // a wall of it travels from the struck cube across the board, one flipbook after the next
+    const N = 7;
+    const travel = main.seconds * 0.55;
+    centrepiece = Array.from({ length: N }, (_, i) => {
+      const u = i / (N - 1);
+      return (
+        <Flipbook
+          key={`${burst.id}-sweep-${i}`}
+          sheet={art.main}
+          startedAt={burst.createdAt + u * travel * 1000 * 0.9}
+          durationSec={Math.max(0.9, main.seconds * 0.58)}
+          position={[plan.sx + plan.hx * SWEEP_LENGTH * u, flat ? FLAT_Y : Math.min(main.y, 1.25), plan.sz + plan.hz * SWEEP_LENGTH * u]}
+          size={Math.max(3.6, main.size * 0.82) * sizeScale}
+          opacity={(0.9 - 0.12 * u) * power}
+          spin={plan.jitter.spin + i * 0.7}
+          roll={plan.roll}
+          {...common}
+        />
+      );
+    });
+  } else if (reach === "fill") {
+    // patches bloom one after another until the whole board is covered
+    const spots: [number, number][] = [
+      [0, 0],
+      [-1.7, -1.6],
+      [1.7, -1.5],
+      [-1.6, 1.7],
+      [1.6, 1.6],
+      [0, -2.4],
+      [0, 2.4],
+    ];
+    const order = spots
+      .map((p, i) => ({ p, d: Math.hypot(p[0] - plan.ox, p[1] - plan.oz), i }))
+      .sort((m, n) => m.d - n.d);
+    centrepiece = order.map(({ p }, i) => (
+      <Flipbook
+        key={`${burst.id}-fill-${i}`}
+        sheet={art.main}
+        startedAt={burst.createdAt + i * 0.13 * 1000}
+        durationSec={main.seconds * 0.82}
+        position={[p[0] + (hash01(i, 71) - 0.5) * 0.5, y, p[1] + (hash01(i, 72) - 0.5) * 0.5]}
+        size={Math.max(3.4, main.size * 0.76) * sizeScale}
+        opacity={0.92 * power}
+        spin={plan.jitter.spin + i * 1.3}
+        {...common}
+      />
+    ));
+  } else {
+    // a ring bursts from the struck cube and a pull gathers at the middle: one big sheet, larger than the tray
+    const at = reach === "pull" ? { x: 0, z: 0 } : { x: plan.ox * 0.55, z: plan.oz * 0.55 };
+    centrepiece = (
+      <Flipbook
+        key={`${burst.id}-main`}
+        sheet={art.main}
+        startedAt={burst.createdAt}
+        durationSec={main.seconds}
+        position={[at.x, y, at.z]}
+        size={main.size * (reach === "pull" ? 1.28 : 1.38) * plan.jitter.size * sizeScale}
+        opacity={0.95 * power}
+        spin={plan.jitter.spin}
+        {...common}
+      />
+    );
+  }
+
   return (
     <>
-      <BurstGeometry burst={burst} power={power} />
-      <PaintedLayers burst={burst} power={power} />
+      {centrepiece}
+      <FrontDriver burst={burst} plan={plan} color={main.light} seconds={main.seconds} power={power} />
+      <CubeTrails burst={burst} light={main.light} />
+      {tiles.map((idx, ti) => {
+        const at = tileXZ(idx);
+        const aflat = accent.mode === "flat";
+        return (
+          <Flipbook
+            key={`${burst.id}-accent-${ti}`}
+            sheet={art.accent}
+            startedAt={burst.createdAt + (0.18 + ti * 0.09) * 1000}
+            durationSec={accent.seconds * 0.8}
+            position={[at.x, aflat ? FLAT_Y : Math.min(accent.y, 1.1), at.z]}
+            size={Math.min(2.7, accent.size * 0.5) * sizeScale}
+            mode={accent.mode}
+            opacity={0.88 * power}
+            additive={GLOW_SHEETS.has(art.accent)}
+            spin={(hash01(ti, 5) - 0.5) * Math.PI}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function BurstEffect({ burst }: { burst: VfxBurst }) {
+  const power = burst.isOutgoing ? 0.6 : 1;
+  const art = artFor(burst);
+  // An attack spell cast only on its own caster is a buff: show a gentle charge-up, never bolts or blasts
+  if (!art && HARSH_VFX.has(burst.vfxType) && burstTone(burst) === "selfcast") {
+    return <ChargeEffect burst={burst} power={1} />;
+  }
+  // a spell with art of its own replaces the generic burst of its family (or adds to it for the old signature bursts)
+  const own = art?.mode === "replace";
+  return (
+    <>
+      {!own && <BurstGeometry burst={burst} power={power} />}
+      {!own && <PaintedLayers burst={burst} power={power} />}
+      {art && <ArtLayers burst={burst} art={art} power={power} />}
     </>
   );
 }
@@ -2244,7 +2597,8 @@ export function BoardSpellVFX({ vfxBursts }: { vfxBursts: VfxBurst[] }) {
       let inten = 0;
       let color = bestColor;
       let y = 7;
-      if (HARSH_VFX.has(b.vfxType) && burstTone(b) === "selfcast") {
+      const art = artFor(b);
+      if (!art && HARSH_VFX.has(b.vfxType) && burstTone(b) === "selfcast") {
         // a buff, not an attack: one soft glow as the charge-up lands, no strobe
         if (age < 1.6) {
           inten = 16 * Math.sin(Math.PI * clamp01(age / 1.6));
@@ -2258,7 +2612,15 @@ export function BoardSpellVFX({ vfxBursts }: { vfxBursts: VfxBurst[] }) {
         }
         continue;
       }
-      switch (b.vfxType) {
+      if (art && art.mode === "replace") {
+        // the spell's own painted burst throws its own colour of light, swelling and fading with the flipbook
+        const look = SHEET_LOOK[art.main];
+        if (age < look.seconds) {
+          inten = 30 * Math.sin(Math.PI * clamp01(age / look.seconds));
+          color = look.light;
+          y = 4;
+        }
+      } else switch (b.vfxType) {
         case "LIGHTNING":
           if (age < 0.8) {
             const on = (Math.floor(age * 28) * 37) % 7 < 4 ? 1 : 0.12;

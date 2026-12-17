@@ -3,16 +3,29 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 
 /**
- * Plays a 4 x 4 painted sprite sheet (client/public/vfx/sheet-<name>.webp, made
- * with Nano Banana 3) as a flipbook. Frame 0 is the top-left cell and time runs
- * left to right, then top to bottom. A flipbook is purely visual: it reads its own
+ * Plays a painted sprite sheet (client/public/vfx/sheet-<name>.webp, made with
+ * Nano Banana 3) as a flipbook: a square grid of frames, 4 x 4 for the first sheets
+ * and 5 x 5 (25 frames, smoother) for the spell-burst sheets. Frame 0 is the top-left
+ * cell and time runs left to right, then top to bottom. A flipbook is purely visual: it reads its own
  * clock from `startedAt`, owns one small texture view and frees it on unmount.
  */
-export type SheetName =
+export type LegacySheetName =
   | "explosion" | "lightning" | "frost" | "holy" | "vortex" | "glitch"
   | "ink" | "heal" | "prism" | "shield" | "trapflip";
+export type SheetName = LegacySheetName | BurstSheetName;
 
-const FRAMES = 16;
+import { BURST_SHEETS, type BurstSheetName } from "@wordfactory/shared";
+
+const LEGACY_SHEETS: LegacySheetName[] = [
+  "explosion", "lightning", "frost", "holy", "vortex", "glitch",
+  "ink", "heal", "prism", "shield", "trapflip",
+];
+
+/** Frames along one side of a sheet. */
+export function gridOf(name: SheetName): number {
+  return (BURST_SHEETS as readonly string[]).includes(name) ? 5 : 4;
+}
+
 const images = new Map<SheetName, HTMLImageElement>();
 
 function imageFor(name: SheetName): HTMLImageElement | null {
@@ -29,11 +42,12 @@ function imageFor(name: SheetName): HTMLImageElement | null {
 
 /** Starts loading every sheet once, so the first spell of a match never waits on the network. */
 export function preloadSheets(): void {
-  for (const name of [
-    "explosion", "lightning", "frost", "holy", "vortex", "glitch",
-    "ink", "heal", "prism", "shield", "trapflip",
-  ] as SheetName[])
-    imageFor(name);
+  for (const name of LEGACY_SHEETS) imageFor(name);
+}
+
+/** Starts loading the sheets one card uses, so a burst of an unusual spell is ready by the time it lands. */
+export function preloadSheetList(names: readonly SheetName[]): void {
+  for (const name of names) imageFor(name);
 }
 
 interface FlipbookProps {
@@ -50,6 +64,8 @@ interface FlipbookProps {
   additive?: boolean;
   /** Radians, only used for flat decals. */
   spin?: number;
+  /** Radians a billboard is turned on screen (counter-clockwise), so a flame can point the way it travels. */
+  roll?: number;
 }
 
 export function Flipbook({
@@ -62,9 +78,12 @@ export function Flipbook({
   opacity = 1,
   additive = true,
   spin = 0,
+  roll = 0,
 }: FlipbookProps) {
   const ref = useRef<THREE.Object3D>(null);
   const lastFrame = useRef(-1);
+  const grid = gridOf(sheet);
+  const frames = grid * grid;
 
   // A sheet that is still downloading renders nothing, then appears as soon as it arrives
   const [ready, setReady] = useState(() => {
@@ -88,7 +107,7 @@ export function Flipbook({
     if (!img || !img.complete || img.naturalWidth === 0) return { tex: null, mat: null };
     const t = new THREE.Texture(img);
     t.colorSpace = THREE.SRGBColorSpace;
-    t.repeat.set(1 / 4, 1 / 4);
+    t.repeat.set(1 / grid, 1 / grid);
     t.anisotropy = 4;
     t.needsUpdate = true;
     const common = {
@@ -101,10 +120,10 @@ export function Flipbook({
     };
     const m =
       mode === "billboard"
-        ? new THREE.SpriteMaterial(common)
+        ? new THREE.SpriteMaterial({ ...common, rotation: roll })
         : new THREE.MeshBasicMaterial({ ...common, side: THREE.DoubleSide });
     return { tex: t, mat: m };
-  }, [sheet, mode, additive, ready]);
+  }, [sheet, mode, additive, ready, grid, roll]);
 
   useEffect(
     () => () => {
@@ -124,10 +143,10 @@ export function Flipbook({
       return;
     }
     if (ref.current) ref.current.visible = true;
-    const f = Math.min(FRAMES - 1, Math.floor(u * FRAMES));
+    const f = Math.min(frames - 1, Math.floor(u * frames));
     if (f !== lastFrame.current) {
       lastFrame.current = f;
-      tex.offset.set((f % 4) / 4, 1 - (Math.floor(f / 4) + 1) / 4);
+      tex.offset.set((f % grid) / grid, 1 - (Math.floor(f / grid) + 1) / grid);
     }
     // quick fade in so frame 0 never pops, and out over the last frames
     mat.opacity = opacity * Math.min(1, u / 0.06) * Math.min(1, (1 - u) / 0.12);

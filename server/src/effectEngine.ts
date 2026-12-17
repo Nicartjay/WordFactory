@@ -8,6 +8,7 @@ import {
   clearLetterRewrite,
   DEFAULT_BOARD_SIZE,
   drawRandomCardDefinition,
+  flavorForCard,
   FACTORY_DICE_5X5,
   generateBoard,
   isBoardOnlyRuleset,
@@ -28,6 +29,7 @@ import {
   scrambleBoardTiles,
   shuffleArray,
   solveBoardWords,
+  stampMotion,
   VOWELS,
   type ActiveStatusEffect,
   type ChaosBoardOp,
@@ -1483,7 +1485,7 @@ export function executeCardEffect(
         const hitIds: string[] = [];
         for (const foe of foes) {
           if (interceptHostileSpell(room, caster, foe, card, hooks, recursionDepth)) continue;
-          foe.board = scrambleBoardTiles(foe.board, rng);
+          foe.board = scrambleBoardTiles(foe.board, rng, flavorForCard(card));
           foe.shuffleSeq += 1;
           refreshHints(foe, now);
           hitIds.push(foe.id);
@@ -1563,6 +1565,7 @@ export function executeCardEffect(
           for (const t of picks) {
             t.letter = rng() < 0.65 ? "QU" : "Z";
           }
+          stampMotion(foe.board, picks.map((t) => t.index), flavorForCard(card) ?? "PLAGUE");
           refreshHints(foe, now);
           if (sampleTiles.length === 0) sampleTiles = picks.map((p) => p.index);
           hitIds.push(foe.id);
@@ -1640,7 +1643,9 @@ export function executeCardEffect(
         const volatileCount = Number(card.params.volatileCount ?? 3);
         const durationMs = Number(card.params.durationMs ?? 12000);
         for (const p of allPlayers) {
+          const oldTop = p.board.reduce((top, t) => Math.max(top, t.flightSeq ?? 0), 0);
           p.board = generateBoard(newSeed, room.config.chaosLevel, room.config.ruleset, boardSize(p.board));
+          stampMotion(p.board, p.board.map((t) => t.index), flavorForCard(card) ?? "CATACLYSM", oldTop);
           applyTileStatuses(p, "VOLATILE", volatileCount, durationMs, now, rng);
           p.shuffleSeq += 1;
           refreshHints(p, now);
@@ -1669,12 +1674,17 @@ export function executeCardEffect(
       case "GLOBAL_ROTATE_TRAYS": {
         if (allPlayers.length > 1) {
           const boards = allPlayers.map((p) => p.board);
+          // each seat's cubes have already shown the flights of their own tray, so the new number must beat every tray at the table
+          const top = boards.reduce((m, b) => b.reduce((mm, t) => Math.max(mm, t.flightSeq ?? 0), m), 0);
           for (let i = 0; i < allPlayers.length; i++) {
-            allPlayers[i].board = boards[(i + 1) % allPlayers.length];
+            const handed = boards[(i + 1) % allPlayers.length];
+            allPlayers[i].board = handed;
+            // every cube fades in on the tray it is handed (the card's own dimension-hop look)
+            stampMotion(handed, handed.map((t) => t.index), flavorForCard(card) ?? "DIMENSION", top);
           }
         } else {
           // Solo fallback: the tray just re-shuffles
-          caster.board = scrambleBoardTiles(caster.board, rng);
+          caster.board = scrambleBoardTiles(caster.board, rng, flavorForCard(card));
         }
         for (const p of allPlayers) {
           p.shuffleSeq += 1;
@@ -1693,6 +1703,7 @@ export function executeCardEffect(
             clearTempSpecial(t);
             t.status = null;
           }
+          stampMotion(p.board, picks.map((t) => t.index), flavorForCard(card) ?? "GOLD");
           const rainMs = Number(card.params.rainMs ?? 0);
           if (rainMs > 0) {
             addStatusEffect(p, {
@@ -1765,6 +1776,7 @@ export function executeCardEffect(
           const before = p.board;
           p.board = applyBoardOp(before, op, rng, {
             count: card.params.count === undefined ? undefined : Number(card.params.count),
+            flavor: flavorForCard(card),
           });
           p.shuffleSeq += 1; // the whole tray tumbles so everyone watches the letters land
           refreshHints(p, now);
@@ -1807,7 +1819,7 @@ export function executeCardEffect(
             const seat = seats.findIndex((q) => q.id === p.id);
             text = seats[(seat + 1) % seats.length]?.name ?? p.name;
           } else if (mode === "ALL") text = seats.map((q) => q.name).join("");
-          const changed = rewriteLetters(p.board, repeatText(text), now, durationMs);
+          const changed = rewriteLetters(p.board, repeatText(text), now, durationMs, flavorForCard(card));
           addStatusEffect(p, { type: "LETTERS_REWRITTEN", label, isDebuff: true, expiresAt: now + durationMs });
           refreshHints(p, now);
           if (sampleTiles.length === 0) sampleTiles = changed;
@@ -1855,7 +1867,7 @@ export function executeCardEffect(
             size = options[Math.floor(rng() * options.length)];
           }
           size = Math.max(MIN_BOARD_SIZE, Math.min(MAX_BOARD_SIZE, Math.round(size)));
-          p.board = resizeBoard(p.board, size, rng);
+          p.board = resizeBoard(p.board, size, rng, flavorForCard(card));
           p.shuffleSeq += 1;
           addStatusEffect(p, {
             type: "BOARD_RESIZED",
@@ -1863,6 +1875,7 @@ export function executeCardEffect(
             isDebuff: true,
             expiresAt: now + durationMs,
             value: size,
+            motion: flavorForCard(card),
             sizes: sizes.length > 1 ? sizes : undefined,
             step: 0,
             stepMs: sizes.length > 1 && stepMs > 0 ? stepMs : undefined,
@@ -1922,7 +1935,7 @@ export function executeCardEffect(
               chosen.set(t.index, kind === "HARSH_RAIN" ? harshLetter(rng) : echo);
             }
           }
-          const changed = rewriteLetters(p.board, (_t, i) => chosen.get(i) ?? null, now, durationMs);
+          const changed = rewriteLetters(p.board, (_t, i) => chosen.get(i) ?? null, now, durationMs, flavorForCard(card));
           addStatusEffect(p, { type: "LETTERS_REWRITTEN", label, isDebuff: true, expiresAt: now + durationMs });
           refreshHints(p, now);
           if (sampleTiles.length === 0) sampleTiles = changed;
@@ -1958,6 +1971,7 @@ export function executeCardEffect(
             t.special = special;
             t.specialExpiresAt = now + durationMs;
           }
+          stampMotion(p.board, picks.map((t) => t.index), flavorForCard(card) ?? "PORTAL_PARTY");
           refreshHints(p, now);
           if (sampleTiles.length === 0) sampleTiles = picks.map((t) => t.index);
         }
@@ -1981,6 +1995,7 @@ export function executeCardEffect(
             expiresAt: now + durationMs,
             stepMs,
             nextAt: stepMs ? now + stepMs : undefined,
+            motion: flavorForCard(card),
           });
           hitIds.push(p.id);
         }

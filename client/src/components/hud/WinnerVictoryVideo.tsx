@@ -12,6 +12,7 @@ import {
 import { soundEngine } from "../../audio/soundEngine";
 import { useGameStore } from "../../store/gameStore";
 import { resolveAvatarPreset } from "./WizardAvatar";
+import { cachedVideoUrl } from "../../preload/assetPreload";
 
 interface WinnerVictoryIntroProps {
   avatar: string;
@@ -126,7 +127,7 @@ export function WinnerVictoryIntro({
             <video
               key={preset.id}
               ref={videoRef}
-              src={preset.victoryVideo}
+              src={cachedVideoUrl(preset.victoryVideo)}
               poster={preset.victoryPoster}
               playsInline
               preload="auto"
@@ -286,7 +287,7 @@ export function WinnerVictoryBanner({
           <video
             key={preset.id}
             ref={videoRef}
-            src={preset.victoryVideo}
+            src={cachedVideoUrl(preset.victoryVideo)}
             poster={preset.victoryPoster}
             playsInline
             preload="metadata"

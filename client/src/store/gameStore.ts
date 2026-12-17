@@ -46,6 +46,8 @@ export interface FloatingFeedback {
 export interface VfxBurst {
   id: string;
   vfxType: VfxType;
+  /** The card that was cast, so a burst can paint art that matches the spell (not only its generic family). */
+  cardId?: string;
   createdAt: number;
   /** Board tile indices the spell struck (empty/undefined = VFX picks tiles itself). */
   affectedTiles?: number[];
@@ -282,13 +284,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         }
       }
 
-      // Background music: runs from the match countdown until the match ends
+      // Background music: the waiting room has its own calm loop, the match (countdown to the final bell) another
       if (roomState.phase === "COUNTDOWN" || roomState.phase === "PLAYING") {
-        soundEngine.startBgm();
+        soundEngine.startBgm("game");
         // Tension rises for the final 30 seconds
         soundEngine.setBgmTense(
           roomState.phase === "PLAYING" && roomState.remainingMs <= 30000
         );
+      } else if (roomState.phase === "LOBBY" && roomState.config.mode === "MULTIPLAYER") {
+        soundEngine.startBgm("room");
       } else {
         soundEngine.stopBgm();
       }
@@ -396,6 +400,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           ? {
               id: event.id,
               vfxType: event.vfxType,
+              cardId: event.cardId,
               createdAt: Date.now(),
               affectedTiles: event.affectedTiles,
               isOutgoing: isCaster && !isVictim,
@@ -403,7 +408,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             }
           : null;
 
-      // AOE card announcer (#081-#100): heard by everyone in the room, on every activation
+      // AOE card announcer (#081-#200): heard by everyone in the room, on every activation
       if (event.type === "CARD_CAST" && event.cardId) {
         const def = CARD_MAP.get(event.cardId);
         if (

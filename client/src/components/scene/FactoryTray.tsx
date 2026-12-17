@@ -10,7 +10,7 @@ import {
 } from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import type { MatchPhase } from "@wordfactory/shared";
-import { damp } from "./constants";
+import { damp, hash01 } from "./constants";
 import {
   getBrushedMetal,
   getFelt,
@@ -256,11 +256,26 @@ export function FactoryTray({
     let wobZ = 0;
     let wobY = 0;
     let slide = 0;
+    let slideZ = 0;
+    let yaw = 0;
     let swell = 1;
     if (k.tipsy > 0.001) {
-      wobZ += Math.sin(t * 1.35) * 0.075 * k.tipsy;
-      wobX += Math.sin(t * 0.95 + 1) * 0.05 * k.tipsy;
-      slide += Math.sin(t * 1.7) * 0.14 * k.tipsy;
+      // A drunk's night: every beat of about 0.8 s the tray picks a fresh random direction to stagger toward, lurches
+      // there, overshoots and rings back, hops off the table on the big ones and skids sideways with a twist.
+      const beat = t * 1.25;
+      const bi = Math.floor(beat);
+      const f = beat - bi;
+      const e = f * f * (3 - 2 * f);
+      const kick = (n: number, salt: number) => hash01(n, salt) * 2 - 1;
+      const lerpKick = (salt: number) => kick(bi, salt) * (1 - e) + kick(bi + 1, salt) * e;
+      const ring = Math.exp(-f * 4.5) * Math.sin(f * 38);
+      const big = 0.55 + 0.45 * Math.abs(kick(bi, 9));
+      wobZ += (lerpKick(1) * 0.2 * big + ring * 0.09 * kick(bi, 3) + Math.sin(t * 5.3) * 0.02) * k.tipsy;
+      wobX += (lerpKick(2) * 0.15 * big + ring * 0.07 * kick(bi, 4) + Math.sin(t * 4.1 + 1) * 0.02) * k.tipsy;
+      slide += (lerpKick(5) * 0.34 + Math.sin(t * 2.3) * 0.08) * k.tipsy;
+      slideZ += (lerpKick(6) * 0.22 + Math.cos(t * 1.9) * 0.05) * k.tipsy;
+      yaw += (lerpKick(7) * 0.12 + ring * 0.05) * k.tipsy;
+      wobY += Math.pow(Math.max(0, Math.sin(f * Math.PI)), 3) * 0.22 * Math.abs(kick(bi, 8)) * k.tipsy;
     }
     if (k.seas > 0.001) {
       wobX += Math.sin(t * 1.15) * 0.11 * k.seas;
@@ -292,10 +307,10 @@ export function FactoryTray({
       wobY += Math.abs(Math.sin(t * 37)) * 0.035 * k.rumble;
     }
 
-    g.position.set(jx + tx + slide + shudderX, jy + wobY, jz + tz + shudderZ);
+    g.position.set(jx + tx + slide + shudderX, jy + wobY, jz + tz + shudderZ + slideZ);
     g.rotation.x = wobX;
     g.rotation.z = wobZ;
-    g.rotation.y = k.rotBase + k.spin + k.carousel + k.flip;
+    g.rotation.y = k.rotBase + k.spin + k.carousel + k.flip + yaw;
     g.scale.set(k.mirror * swell, swell, k.mirrorZ * swell);
 
     const lidEl = lid.current;

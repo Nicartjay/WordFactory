@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { Canvas, useThree } from "@react-three/fiber";
-import { Environment, Lightformer } from "@react-three/drei";
+import { Canvas } from "@react-three/fiber";
 import { areTilesConnected, isTileLocked, VOWELS } from "@wordfactory/shared";
 import { useGameStore } from "../../store/gameStore";
-import { FactoryTray, type TrayFx } from "./FactoryTray";
-import { LetterCube, type CubeFx } from "./LetterCube";
+import { FactoryTray } from "./FactoryTray";
+import { LeavingCubes } from "./LeavingCubes";
+import { LetterCube } from "./LetterCube";
+import { useTrayResize } from "./useTrayResize";
 import { WordPathBeam } from "./WordPathBeam";
 import { SpellVFX } from "./SpellVFX";
 import { BoardSpellVFX } from "./BoardSpellVFX";
-import { Atmosphere } from "./Atmosphere";
+import { StudioScene } from "./SceneRig";
+import { boardLooks } from "./boardLooks";
 import {
   BASE_SIZE,
   FOV,
@@ -23,31 +25,6 @@ import { isJoltBurst } from "./vfxHostility";
 import { markArenaReady } from "../transition/arenaReady";
 import { soundEngine } from "../../audio/soundEngine";
 import { BoardAura, LengthGems, useBoardEffects } from "./BoardEffects";
-
-/**
- * Fits the entire 5x5 chunky 3D tray cleanly into any viewport size — tall desktop,
- * portrait phone, or a compact 200px strip above a mobile virtual keyboard.
- */
-function AutoFitCameraRig() {
-  const size = useThree((s) => s.size);
-  const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
-
-  useLayoutEffect(() => {
-    const aspect = size.width / Math.max(1, size.height);
-    // Rich 3D tabletop angle (72 deg on desktop so chunky sides & carved side letters peek out cleanly,
-    // rising slightly only on ultra-short mobile keyboard strips so all 5x5 rows stay legible)
-    const { elev, dist } = fitCamera(aspect);
-
-    camera.fov = FOV;
-    camera.near = 0.5;
-    camera.far = 80;
-    camera.position.set(0, Math.sin(elev) * dist, Math.cos(elev) * dist);
-    camera.lookAt(0, 0.2, 0);
-    camera.updateProjectionMatrix();
-  }, [size.width, size.height, camera]);
-
-  return null;
-}
 
 function SceneContents() {
   const room = useGameStore((s) => s.room);
@@ -70,21 +47,10 @@ function SceneContents() {
   const hasEffect = (t: string) =>
     Boolean(me?.activeEffects.some((e) => e.type === t && e.expiresAt > now));
 
-  const flip180 = hasEffect("FLIP_180");
-  const mirrorX = hasEffect("MIRROR_X");
-  const gyroSpin = hasEffect("GYRO_SPIN");
-  const carousel90 = hasEffect("CAROUSEL_90");
-  const zeroGravityEffect = me?.activeEffects.find(
-    (e) => e.type === "ZERO_GRAVITY" && e.expiresAt > now
-  );
-  const zeroGravityUntil = zeroGravityEffect?.expiresAt ?? 0;
-  const zeroGravity = zeroGravityUntil > now;
-  const fogActive = hasEffect("FOG_SCREEN");
-  const bloodMoon = hasEffect("BLOOD_MOON");
+  const { flip180, mirrorX, gyroSpin, carousel90, zeroGravityUntil, zeroGravity, fogActive, eclipseUntil, bloodMoon, sealVowelsUntil, trayFx, cubeFx } =
+    boardLooks(me?.activeEffects, now);
   const hasShield = Boolean(me?.hasShield);
   const boardEffects = useBoardEffects(me?.activeEffects);
-  const sealVowelsUntil =
-    me?.activeEffects.find((e) => e.type === "VOWEL_BAN" && e.expiresAt > now)?.expiresAt ?? 0;
 
   // a ward thud as the vowels are sealed, a chime as the curse lifts
   const sealPrev = useRef(0);
@@ -175,43 +141,13 @@ function SceneContents() {
   // shrink or swell to fill it, so the camera never has to move.
   const size = board.length > 0 ? traySide(board.length) : BASE_SIZE;
   setActiveTraySize(size);
-  const lastSize = useRef(size);
-  const entrance = lastSize.current !== size;
-  useEffect(() => {
-    lastSize.current = size;
-  }, [size]);
+  const resize = useTrayResize(board, size);
   const sizeRef = useRef(size);
   useEffect(() => {
     if (sizeRef.current !== size && room?.phase === "PLAYING") soundEngine.playTrayResize(size > sizeRef.current);
     sizeRef.current = size;
   }, [size, room?.phase]);
 
-  const trayFx: TrayFx = {
-    tipsy: hasEffect("TIPSY_TRAY"),
-    seas: hasEffect("ROLLING_SEAS"),
-    pulse: hasEffect("TRAY_PULSE"),
-    trampoline: hasEffect("TRAMPOLINE"),
-    mirrorY: hasEffect("MIRROR_Y"),
-    lean: hasEffect("TRAY_LEAN"),
-    rumble: hasEffect("TRAY_RUMBLE"),
-  };
-  const cubeFx: CubeFx = hasEffect("JELLY_CUBES")
-    ? "JELLY"
-    : hasEffect("DISCO_CUBES")
-    ? "DISCO"
-    : hasEffect("CHUBBY_CUBES")
-    ? "CHUBBY"
-    : hasEffect("CUBES_TINY")
-    ? "TINY"
-    : hasEffect("CUBE_WAVE")
-    ? "WAVE"
-    : hasEffect("CUBE_SPIN")
-    ? "SPIN"
-    : hasEffect("CUBES_DUCK")
-    ? "DUCK"
-    : hasEffect("CUBES_ROCK")
-    ? "ROCK"
-    : null;
   const oracleHintPath = privateState?.oracleHintPath ?? null;
 
   // Determine lit path & tone (prefix gold / valid emerald / oracle cyan)
@@ -255,70 +191,7 @@ function SceneContents() {
 
   return (
     <>
-      <AutoFitCameraRig />
-
-      {/* Warm tabletop studio lighting matching WordfactorySonnet2 */}
-      <hemisphereLight args={["#fff4e0", "#4a3a2a", 0.58]} />
-      <directionalLight
-        position={[-4.5, 9, -2.5]}
-        intensity={2.3}
-        color="#fff0d6"
-        castShadow
-        shadow-mapSize={[2048, 2048]}
-        shadow-normalBias={0.02}
-        shadow-camera-left={-4.5}
-        shadow-camera-right={4.5}
-        shadow-camera-top={4.5}
-        shadow-camera-bottom={-4.5}
-        shadow-camera-near={1}
-        shadow-camera-far={24}
-      />
-
-      <Atmosphere />
-
-      <Environment resolution={256} frames={1}>
-        <Lightformer
-          form="rect"
-          intensity={2.2}
-          position={[0, 6, 2]}
-          rotation-x={Math.PI / 2}
-          scale={[8, 5, 1]}
-          color="#fff6e6"
-        />
-        <Lightformer
-          form="rect"
-          intensity={1.1}
-          position={[-6, 2, 0]}
-          rotation-y={Math.PI / 2}
-          scale={[6, 3, 1]}
-          color="#dcecff"
-        />
-        <Lightformer
-          form="rect"
-          intensity={0.9}
-          position={[6, 2, -2]}
-          rotation-y={-Math.PI / 2}
-          scale={[6, 3, 1]}
-          color="#ffe3c0"
-        />
-        <Lightformer
-          form="ring"
-          intensity={1.5}
-          position={[0, 3, -6]}
-          scale={3}
-          color="#ffffff"
-        />
-      </Environment>
-
-      {/* Subtle shadow-receiving tabletop plane */}
-      <mesh
-        rotation={[-Math.PI / 2, 0, 0]}
-        position={[0, -0.39, 0]}
-        receiveShadow
-      >
-        <planeGeometry args={[28, 28]} />
-        <shadowMaterial transparent opacity={0.34} />
-      </mesh>
+      <StudioScene />
 
       <FactoryTray
         phase={room?.phase ?? "LOBBY"}
@@ -338,7 +211,8 @@ function SceneContents() {
               key={`${size}-${tile.index}`}
               tile={tile}
               size={size}
-              entrance={entrance}
+              fromSize={resize.fromSize}
+              fromIndex={resize.fromSize > 0 ? resize.sources[tile.index] ?? -1 : -1}
               cubeFx={cubeFx}
               litIndex={litMap.get(tile.index) ?? -1}
               tone={litTone}
@@ -351,6 +225,12 @@ function SceneContents() {
             />
           ))}
 
+        </group>
+
+        {/* After a resize, the cubes that no longer fit bounce out over the rim */}
+        <LeavingCubes groups={resize.groups} />
+
+        <group scale={cellScale(size)}>
           {/* Glowing Catmull-Rom 3D spline ribbon + rotating rune pads */}
           {litPath.length > 0 && (
             <WordPathBeam
@@ -385,6 +265,7 @@ function SceneContents() {
         vfxBursts={vfxBursts}
         hasShield={hasShield}
         fogActive={fogActive}
+        eclipseUntil={eclipseUntil}
         bloodMoon={bloodMoon}
         zeroGravity={zeroGravity}
         finished={room?.phase === "FINISHED"}

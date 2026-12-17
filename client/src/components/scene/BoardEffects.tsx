@@ -45,6 +45,7 @@ const AURA: Partial<Record<PlayerStatusEffectType, AuraTone>> = {
   HIDE_PREVIEW: { color: "#22d3ee", speed: 1.6, power: 0.6, debuff: true },
   CARD_ROT: { color: "#84cc16", speed: 0.6, power: 0.7, debuff: true },
   DIM_LANTERN: { color: "#64748b", speed: 0.5, power: 0.55, debuff: true },
+  ECLIPSE: { color: "#fb923c", speed: 0.6, power: 0.6, debuff: true },
   DOUBLE_SCORE: { color: "#fbbf24", speed: 1.1, power: 0.85, debuff: false },
   MIDAS_NEXT: { color: "#f59e0b", speed: 1.4, power: 0.9, debuff: false },
   TWIN_ECHO: { color: "#fde68a", speed: 1.2, power: 0.8, debuff: false },
