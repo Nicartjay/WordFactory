@@ -117,8 +117,10 @@ export default function App() {
   // the whole arena is filtered while the relic lasts. Several can stack, so they join into one filter.
   const myEffects = room?.players.find((p) => p.id === playerId)?.activeEffects ?? [];
   const nowMs = Date.now();
-  const screenFilter = screenFilterFor(myEffects, nowMs);
-  const hueRoll = hasHueRoll(myEffects, nowMs);
+  // Only while the match is on: once it ends (or while the results show) the screen is always back to normal
+  const matchLive = phase === "COUNTDOWN" || phase === "PLAYING";
+  const screenFilter = matchLive ? screenFilterFor(myEffects, nowMs) : undefined;
+  const hueRoll = matchLive && hasHueRoll(myEffects, nowMs);
 
   const arenaView = (
     <div

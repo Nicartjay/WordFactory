@@ -17,7 +17,7 @@ import {
   executeCardEffect,
   giveCardToPlayer,
 } from "../effectEngine.js";
-import { castCard, startMatch, submitWord, tickRoom, type EngineCallbacks } from "../gameEngine.js";
+import { castCard, finishMatch, startMatch, submitWord, tickRoom, type EngineCallbacks } from "../gameEngine.js";
 import { botTypingMs } from "../botEngine.js";
 import { RoomManager } from "../roomManager.js";
 
@@ -1442,6 +1442,20 @@ describe("Board Chaos ruleset (spells never touch a score)", () => {
     };
     return { room, p1, p2: j2.player, callbacks };
   };
+
+  it("ends every spell with the match, so a screen look like Photo Negative never reaches the results", () => {
+    const { room, p1, p2, callbacks } = setup();
+    startMatch(room, callbacks, 0);
+    const now = Date.now();
+    // a look that would outlast the match by minutes if nothing cleared it
+    for (const p of [p1, p2]) {
+      addStatusEffect(p, { type: "SCREEN_INVERT", label: "Photo Negative", isDebuff: true, expiresAt: now + 600_000 });
+      addStatusEffect(p, { type: "TIPSY_TRAY", label: "Tipsy Tray", isDebuff: true, expiresAt: now + 600_000 });
+      expect(p.activeEffects.length).toBeGreaterThan(0);
+    }
+    finishMatch(room, callbacks);
+    for (const p of [p1, p2]) expect(p.activeEffects, p.name).toEqual([]);
+  });
 
   it("opens a match with no spell at all: the first card is earned by the first word", () => {
     const { room, p1, p2, callbacks } = setup();

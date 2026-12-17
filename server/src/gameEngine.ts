@@ -937,6 +937,9 @@ export function finishMatch(
   stopRoomTimers(room, callbacks);
   room.phase = "FINISHED";
   room.matchEndsAt = Date.now();
+  // The match is over, so every spell on every tray is over with it. The tick stops now, so nothing would ever expire
+  // them, and a screen filter like Photo Negative would stay on through the results.
+  for (const p of room.players.values()) p.activeEffects = [];
 
   const sortedPlayers = Array.from(room.players.values()).sort(
     (a, b) =>
